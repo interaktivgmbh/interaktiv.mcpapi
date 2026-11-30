@@ -279,6 +279,20 @@ let any web page call the endpoint with a user's credentials.
 - Review tool permissions carefully
 - Monitor usage logs for abuse
 
+## Changes
+
+### 2.0.0
+
+- Optional OAuth 2.1 authorization server (`MCPAPI_OAUTH=1`) for claude.ai, Claude Desktop and
+  the Claude apps, with a control panel listing and revoking connections.
+- `@mcp` behaves differently also without OAuth:
+  - only `POST` with `Content-Type: application/json` (`GET` gets 405, other types 415),
+  - a foreign `Origin` header gets 403,
+  - a login cookie alone is refused; credentials must come in the `Authorization` header,
+  - wrong credentials get 401 instead of falling back to anonymous,
+  - protocol versions 2024-11-05 to 2025-11-25 are negotiated, notifications get 202, `ping` works,
+  - a failing tool returns a result with `isError` and its writes are not committed.
+
 ## Documentation
 
 See the `docs/` folder for additional documentation:

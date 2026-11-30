@@ -7,7 +7,7 @@ URL = 'https://github.com/interaktivgmbh/interaktiv.mcpapi'
 EMAIL = 'support@interaktiv.de'
 AUTHOR = 'Interaktiv GmbH'
 REQUIRES_PYTHON = '~=3.11'
-VERSION = '1.0.0'
+VERSION = '2.0.0'
 REQUIRED = [
     'setuptools',
     'Plone',
