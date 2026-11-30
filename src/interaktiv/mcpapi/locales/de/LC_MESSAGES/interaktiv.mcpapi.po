@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-04-10 13:46+0000\n"
+"POT-Creation-Date: 2026-11-30 15:39+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI +ZONE\n"
 "Last-Translator: Jan Mevissen <mevissen@interaktiv.de>\n"
 "Language-Team: Interaktiv Developers <entwickler@interaktiv.de>\n"
@@ -14,7 +14,7 @@ msgstr ""
 "Preferred-Encodings: utf-8 latin1\n"
 "Domain: interaktiv.mcpapi\n"
 
-#: ../configure.zcml:20
+#: ../configure.zcml:21
 msgid "Installs the interaktiv.mcpapi add-on."
 msgstr "Installiert das interaktiv.mcpapi Add-on."
 
@@ -22,27 +22,62 @@ msgstr "Installiert das interaktiv.mcpapi Add-on."
 msgid "No tools registered."
 msgstr "Keine Tools registriert."
 
-#: ../configure.zcml:29
+#: ../configure.zcml:30
 msgid "Uninstalls the interaktiv.mcpapi add-on."
 msgstr "Deinstalliert das interaktiv.mcpapi Add-on."
 
-#: ../configure.zcml:20
+#: ../configure.zcml:21
 msgid "interaktiv.mcpapi"
 msgstr ""
 
-#: ../configure.zcml:29
+#: ../configure.zcml:30
 msgid "interaktiv.mcpapi (uninstall)"
 msgstr ""
+
+#. Default: "OAuth is off (environment variable MCPAPI_OAUTH): the endpoint accepts the credentials Plone knows."
+#: ../controlpanels/templates/settings.pt:63
+msgid "trans_description_controlpanel_mcp_api_oauth_off"
+msgstr "OAuth ist aus (Umgebungsvariable MCPAPI_OAUTH): Der Endpunkt nimmt die Anmeldedaten an, die Plone kennt."
 
 #. Default: "Configuration for the MCP API endpoint."
 #: ../controlpanels/templates/settings.pt:10
 msgid "trans_description_controlpanel_mcp_api_settings"
 msgstr "Konfiguration des MCP API Endpunkts."
 
+#. Default: "${client} will act with your account and may do everything you may do here: read, create and change pages. Afterwards you are sent back to ${host}."
+#: ../oauth/templates/authorize.pt:53
+msgid "trans_description_oauth_authorize_intro"
+msgstr "${client} handelt dann mit deinem Konto und darf alles, was du hier darfst: Seiten lesen, anlegen und ändern. Danach geht es zurück zu ${host}."
+
+#. Default: "Only allow this if you started the connection yourself. An administrator can revoke the access at any time."
+#: ../oauth/templates/authorize.pt:55
+msgid "trans_description_oauth_authorize_revoke"
+msgstr "Erlaube das nur, wenn du die Verbindung selbst gestartet hast. Eine Administratorin oder ein Administrator kann den Zugriff jederzeit widerrufen."
+
+#. Default: "Action"
+#: ../controlpanels/templates/settings.pt:77
+msgid "trans_label_controlpanel_mcp_api_action"
+msgstr "Aktion"
+
 #. Default: "Available Tools"
 #: ../controlpanels/templates/settings.pt:12
 msgid "trans_label_controlpanel_mcp_api_available_tools"
 msgstr "Verfügbare Tools"
+
+#. Default: "Client"
+#: ../controlpanels/templates/settings.pt:74
+msgid "trans_label_controlpanel_mcp_api_client"
+msgstr "Client"
+
+#. Default: "Connected"
+#: ../controlpanels/templates/settings.pt:75
+msgid "trans_label_controlpanel_mcp_api_connected"
+msgstr "Verbunden"
+
+#. Default: "Connected clients (OAuth)"
+#: ../controlpanels/templates/settings.pt:61
+msgid "trans_label_controlpanel_mcp_api_connections"
+msgstr "Verbundene Clients (OAuth)"
 
 #. Default: "Description"
 #: ../controlpanels/templates/settings.pt:21
@@ -53,6 +88,11 @@ msgstr "Beschreibung"
 #: ../controlpanels/templates/settings.pt:20
 msgid "trans_label_controlpanel_mcp_api_name"
 msgstr "Name"
+
+#. Default: "No client is connected."
+#: ../controlpanels/templates/settings.pt:68
+msgid "trans_label_controlpanel_mcp_api_no_connections"
+msgstr "Kein Client ist verbunden."
 
 #. Default: "Package"
 #: ../controlpanels/templates/settings.pt:24
@@ -69,8 +109,68 @@ msgstr "Parameter"
 msgid "trans_label_controlpanel_mcp_api_permission"
 msgstr "Berechtigung"
 
+#. Default: "Last renewed"
+#: ../controlpanels/templates/settings.pt:76
+msgid "trans_label_controlpanel_mcp_api_refreshed"
+msgstr "Zuletzt erneuert"
+
+#. Default: "Revoke"
+#: ../controlpanels/templates/settings.pt:93
+msgid "trans_label_controlpanel_mcp_api_revoke"
+msgstr "Widerrufen"
+
 #. Default: "MCP API Settings"
 #: ../controlpanels/templates/settings.pt:9
 #: ../profiles/default/controlpanel.xml
 msgid "trans_label_controlpanel_mcp_api_settings"
 msgstr "MCP API Einstellungen"
+
+#. Default: "User"
+#: ../controlpanels/templates/settings.pt:73
+msgid "trans_label_controlpanel_mcp_api_user"
+msgstr "Benutzer"
+
+#. Default: "Allow access"
+#: ../oauth/templates/authorize.pt:76
+msgid "trans_label_oauth_authorize_allow"
+msgstr "Zugriff erlauben"
+
+#. Default: "Deny"
+#: ../oauth/templates/authorize.pt:78
+msgid "trans_label_oauth_authorize_deny"
+msgstr "Ablehnen"
+
+#. Default: "Login failed. Please check user name and password."
+#: ../oauth/templates/authorize.pt:59
+msgid "trans_label_oauth_authorize_failed"
+msgstr "Anmeldung fehlgeschlagen. Bitte Benutzername und Passwort prüfen."
+
+#. Default: "Allow ${client} to access ${site}?"
+#: ../oauth/templates/authorize.pt:46
+msgid "trans_label_oauth_authorize_heading"
+msgstr "${client} Zugriff auf ${site} erlauben?"
+
+#. Default: "Connection not possible"
+#: ../oauth/templates/authorize.pt:39
+msgid "trans_label_oauth_authorize_impossible"
+msgstr "Verbindung nicht möglich"
+
+#. Default: "Too many failed attempts. Please try again in 15 minutes."
+#: ../oauth/templates/authorize.pt:61
+msgid "trans_label_oauth_authorize_locked"
+msgstr "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen."
+
+#. Default: "User name"
+#: ../oauth/templates/authorize.pt:68
+msgid "trans_label_oauth_authorize_login"
+msgstr "Benutzername"
+
+#. Default: "Password"
+#: ../oauth/templates/authorize.pt:72
+msgid "trans_label_oauth_authorize_password"
+msgstr "Passwort"
+
+#. Default: "Allow access"
+#: ../oauth/templates/authorize.pt:13
+msgid "trans_label_oauth_authorize_title"
+msgstr "Zugriff erlauben"

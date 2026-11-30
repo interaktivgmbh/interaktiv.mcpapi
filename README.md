@@ -10,11 +10,14 @@ The [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) is an open 
 
 ## Features
 
-- JSON-RPC 2.0 compliant MCP endpoint at `/@mcp`
+- JSON-RPC 2.0 compliant MCP endpoint at `/@mcp` (Streamable HTTP with JSON responses,
+  protocol versions 2024-11-05 to 2025-11-25)
 - Extensible tool system via Zope adapters
 - Permission-aware tool filtering
 - Anonymous and authenticated access support
-- Built-in security measures (response size limits, input validation)
+- Optional OAuth 2.1 authorization server, so claude.ai, Claude Desktop and the Claude apps
+  can connect with the user's Plone account (see [OAuth](#oauth-claudeai-claude-desktop-claude-apps))
+- Built-in security measures (response size limits, input validation, origin check)
 - Includes a `search` tool out of the box
 
 ## Compatibility
@@ -45,8 +48,8 @@ Install the addon via the Plone control panel or portal_setup.
 
 | Client | Support | Notes |
 |--------|---------|-------|
-| Claude Code CLI | Yes | `claude mcp add` |
-| Claude Desktop | Yes | Config file |
+| Claude Code CLI | Yes | `claude mcp add`, with a header or with OAuth |
+| claude.ai, Claude Desktop, Claude apps | Yes, with OAuth | Settings > Connectors > Add custom connector |
 | ChatGPT (browser) | Yes | Pro/Plus users, Developer mode |
 | ChatGPT Desktop | Yes | Developer mode |
 | OpenAI Agents SDK | Yes | Full support |
@@ -63,6 +66,13 @@ claude mcp add --transport http plone-mcp https://your-plone-site.com/@mcp
 claude mcp add --transport http plone-mcp https://your-plone-site.com/@mcp \
   --header "Authorization: Basic <base64-credentials>"
 ```
+
+### Connecting from claude.ai, Claude Desktop and the Claude apps
+
+These clients sign in only with OAuth. Turn it on (see [OAuth](#oauth-claudeai-claude-desktop-claude-apps)),
+then each user adds the endpoint once: **Settings > Connectors > Add custom connector**, URL
+`https://your-plone-site.com/++api++/@mcp`. Claude opens the site's login page; after logging in with
+the Plone account and allowing access, Claude acts with that user's permissions.
 
 ### Connecting from ChatGPT
 
@@ -88,6 +98,54 @@ curl -X POST https://your-plone-site.com/@mcp \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"search","arguments":{"query":"my search term"}}}'
 ```
+
+## OAuth (claude.ai, Claude Desktop, Claude apps)
+
+With the environment variable `MCPAPI_OAUTH=1`, the site is its own OAuth 2.1 authorization
+server for `@mcp`, as the [MCP authorization spec](https://modelcontextprotocol.io/specification/latest/basic/authorization)
+describes, and `@mcp` accepts only the tokens it issued. Without the variable nothing changes
+for existing installations, except that credentials must come in the `Authorization` header.
+
+| Variable | Meaning | Default |
+|----------|---------|---------|
+| `MCPAPI_OAUTH` | `1` turns OAuth on | off |
+| `MCPAPI_PUBLIC_URL` | public URL under which `@mcp` and the OAuth views are reached, e.g. `https://example.org/++api++` | portal URL |
+| `MCPAPI_OAUTH_ISSUER` | issuer, e.g. `https://example.org` | origin of `MCPAPI_PUBLIC_URL` |
+| `MCPAPI_OAUTH_REDIRECT_URIS` | allowed redirect URIs, space or comma separated; an http loopback URI without port allows any port | `https://claude.ai/api/mcp/auth_callback` |
+| `MCPAPI_OAUTH_CLIENT_ID_HOSTS` | hosts whose client ID metadata documents are accepted | `claude.ai` |
+
+Views on the site root (reached through `MCPAPI_PUBLIC_URL`):
+
+| View | Purpose |
+|------|---------|
+| `@oauth-protected-resource` | protected resource metadata (RFC 9728); `@mcp` points to it in its 401 answer |
+| `@oauth-authorization-server` | authorization server metadata (RFC 8414) |
+| `@oauth-register` | dynamic client registration (RFC 7591), public clients only |
+| `@oauth-authorize` | login and consent page, PKCE with S256 required |
+| `@oauth-token` | authorization code and refresh token grants |
+
+The webserver must serve the authorization server metadata at
+`<issuer>/.well-known/oauth-authorization-server`, e.g. with nginx and a Volto setup:
+
+```nginx
+location = /.well-known/oauth-authorization-server {
+    rewrite ^ /VirtualHostBase/https/$host/Plone/++api++/VirtualHostRoot/@oauth-authorization-server break;
+    proxy_pass http://plone;
+}
+```
+
+How it is secured:
+
+- Clients identify themselves with a client ID metadata document (only from
+  `MCPAPI_OAUTH_CLIENT_ID_HOSTS`, over https, no redirects, at most 16 KB) or register
+  dynamically; either way they may only redirect to `MCPAPI_OAUTH_REDIRECT_URIS`.
+- The login page names the client and where it sends the user back, cannot be framed, and locks
+  a login or address for 15 minutes after 5 failed attempts.
+- Codes live 60 seconds and work once. Access tokens live one hour and are bound to `@mcp`
+  (RFC 8707 `resource`); refresh tokens live 30 days and rotate, and a reused refresh token
+  revokes the whole connection.
+- Codes and tokens are stored only as SHA-256 hashes (annotation `interaktiv.mcpapi.oauth` on
+  the site). The control panel lists the connections and revokes them.
 
 ## Built-in Tools
 
@@ -181,22 +239,19 @@ Use Zope permission **titles** (not IDs) for the `permission` attribute:
 
 ### Built-in Protections
 
-- **CSRF Protection**: Disabled for the MCP endpoint (required for JSON-RPC)
+- **Cross-site requests**: the endpoint takes only `POST` with `Content-Type: application/json`,
+  refuses a foreign `Origin` header (403), and does not accept a login cookie alone; Plone's CSRF
+  check is therefore not needed and is disabled for the endpoint
 - **Response Size Limit**: Responses exceeding 100KB return an error
 - **Search Result Limits**: Maximum 100 results, descriptions truncated to 500 characters
 - **Permission Checking**: Each tool can define required permissions
 - **Error Handling**: Internal errors are logged but not exposed to clients
 
-### CORS Configuration
+### CORS
 
-For browser-based access (e.g., ChatGPT), you may need CORS headers. Add to your endpoint or webserver:
-
-```python
-# In the endpoint
-self.request.response.setHeader('Access-Control-Allow-Origin', '*')
-self.request.response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
-self.request.response.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
-```
+MCP clients such as Claude and ChatGPT call the endpoint from their servers, not from the
+browser, so no CORS headers are needed. Do not add `Access-Control-Allow-Origin: *`: it would
+let any web page call the endpoint with a user's credentials.
 
 ### Recommendations
 

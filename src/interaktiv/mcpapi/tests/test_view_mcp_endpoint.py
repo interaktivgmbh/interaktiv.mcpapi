@@ -1,5 +1,10 @@
 import json
 import unittest
+from contextlib import contextmanager
+from urllib.parse import urlsplit
+
+from AccessControl import SpecialUsers
+from AccessControl.SecurityManagement import getSecurityManager, newSecurityManager, setSecurityManager
 from interaktiv.mcpapi.interfaces import IInteraktivMcpapiLayer
 from interaktiv.mcpapi.mcp.endpoint import MCPEndpoint
 from interaktiv.mcpapi.testing import INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
@@ -18,6 +23,11 @@ class TestMCPEndpointView(unittest.TestCase):
         self.portal = self.layer['portal']
         self.request = self.layer['request']
         setRoles(self.portal, TEST_USER_ID, ['Manager', 'Site Administrator'])
+        self.request['REQUEST_METHOD'] = 'POST'
+        self.request.environ['REQUEST_METHOD'] = 'POST'
+        self.request.environ['CONTENT_TYPE'] = 'application/json'
+        # the test user is logged in; as for a client, the credentials came in the header
+        self.request._auth = 'Basic dGVzdC11c2VyOnNlY3JldA=='
 
         self.view = api.content.get_view(
             name='@mcp',
@@ -34,7 +44,7 @@ class TestMCPEndpointView(unittest.TestCase):
             'jsonrpc': '2.0',
             'id': 'some_request_id',
             'result': {
-                'protocolVersion': '2024-11-05',
+                'protocolVersion': '2025-11-25',
                 'serverInfo': {
                     'name': 'plone-mcp',
                     'version': '0.1.0',
@@ -157,9 +167,9 @@ class TestMCPEndpointView(unittest.TestCase):
         expected_result = {
             'jsonrpc': '2.0',
             'id': 'some_request_id',
-            'error': {
-                'code': -32603,
-                'message': 'Internal error',
+            'result': {
+                'content': [{'type': 'text', 'text': 'Internal error'}],
+                'isError': True,
             },
         }
         self.assertDictEqual(result, expected_result)
@@ -283,7 +293,7 @@ class TestMCPEndpointView(unittest.TestCase):
             'jsonrpc': '2.0',
             'id': 'some_request_id',
             'result': {
-                'protocolVersion': '2024-11-05',
+                'protocolVersion': '2025-11-25',
                 'serverInfo': {
                     'name': 'plone-mcp',
                     'version': '0.1.0',
@@ -360,3 +370,153 @@ class TestMCPEndpointView(unittest.TestCase):
             'url': f'{self.portal.absolute_url()}/document_a'
         }
         self.assertDictEqual(content_data[0], expected_content_data)
+
+
+@contextmanager
+def _anonymous():
+    manager = getSecurityManager()
+    newSecurityManager(None, SpecialUsers.nobody)
+    try:
+        yield
+    finally:
+        setSecurityManager(manager)
+
+
+class TestMCPEndpointHttp(unittest.TestCase):
+    """What the endpoint answers before any tool runs (OAuth off)."""
+
+    layer = INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
+
+    def setUp(self):
+        self.portal = self.layer['portal']
+        self.request = self.layer['request']
+        self.request['REQUEST_METHOD'] = 'POST'
+        self.request.environ['REQUEST_METHOD'] = 'POST'
+        self.request.environ['CONTENT_TYPE'] = 'application/json'
+        self.request._auth = 'Basic dGVzdC11c2VyOnNlY3JldA=='
+        self.request['BODY'] = json.dumps({'jsonrpc': '2.0', 'method': 'ping', 'id': 7})
+        self.view = api.content.get_view(name='@mcp', context=self.portal, request=self.request)
+
+    def call(self):
+        body = self.view()
+        return self.request.response.getStatus(), json.loads(body) if body else None
+
+    def test_get__is_not_allowed(self):
+        # setup
+        self.request['REQUEST_METHOD'] = 'GET'
+        self.request.environ['REQUEST_METHOD'] = 'GET'
+
+        # do it
+        status, _data = self.call()
+
+        # postcondition
+        self.assertEqual(status, 405)
+        self.assertEqual(self.request.response.getHeader('Allow'), 'POST')
+
+    def test_text_plain__is_refused(self):
+        # setup: what a cross-site form or fetch without preflight would send
+        self.request.environ['CONTENT_TYPE'] = 'text/plain'
+
+        # do it
+        status, _data = self.call()
+
+        # postcondition
+        self.assertEqual(status, 415)
+
+    def test_foreign_origin__is_refused(self):
+        # setup
+        self.request.environ['HTTP_ORIGIN'] = 'https://evil.example'
+
+        # do it
+        status, _data = self.call()
+
+        # postcondition
+        self.assertEqual(status, 403)
+
+    def test_own_origin__is_allowed(self):
+        # setup: the site's own origin, e.g. http://localhost:55001
+        own = urlsplit(self.portal.absolute_url())
+        self.request.environ['HTTP_ORIGIN'] = f'{own.scheme}://{own.netloc}'
+
+        # do it
+        status, data = self.call()
+
+        # postcondition
+        self.assertEqual(status, 200)
+        self.assertEqual(data, {'jsonrpc': '2.0', 'id': 7, 'result': {}})
+
+    def test_login_cookie_without_header__is_refused(self):
+        # setup: the test user is logged in, but nothing came in the header
+        self.request._auth = None
+
+        # do it
+        status, _data = self.call()
+
+        # postcondition
+        self.assertEqual(status, 401)
+
+    def test_header_with_wrong_credentials__is_refused_not_anonymous(self):
+        # setup
+        with _anonymous():
+            # do it
+            status, _data = self.call()
+
+        # postcondition
+        self.assertEqual(status, 401)
+
+    def test_notification__is_accepted_without_body(self):
+        # setup
+        self.request['BODY'] = json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+
+        # do it
+        status, data = self.call()
+
+        # postcondition
+        self.assertEqual(status, 202)
+        self.assertIsNone(data)
+
+    def test_initialize__answers_with_the_requested_version_if_supported(self):
+        # setup
+        self.request['BODY'] = json.dumps(
+            {'jsonrpc': '2.0', 'method': 'initialize', 'id': 1, 'params': {'protocolVersion': '2025-06-18'}}
+        )
+
+        # do it
+        _status, data = self.call()
+
+        # postcondition
+        self.assertEqual(data['result']['protocolVersion'], '2025-06-18')
+
+    def test_initialize__answers_with_the_newest_for_an_unknown_version(self):
+        # setup
+        self.request['BODY'] = json.dumps(
+            {'jsonrpc': '2.0', 'method': 'initialize', 'id': 1, 'params': {'protocolVersion': '2099-01-01'}}
+        )
+
+        # do it
+        _status, data = self.call()
+
+        # postcondition
+        self.assertEqual(data['result']['protocolVersion'], '2025-11-25')
+
+    def test_unsupported_protocol_version_header__is_400_with_the_supported_list(self):
+        # setup
+        self.request.environ['HTTP_MCP_PROTOCOL_VERSION'] = '2026-07-28'
+
+        # do it
+        status, data = self.call()
+
+        # postcondition
+        self.assertEqual(status, 400)
+        self.assertEqual(data['error']['code'], -32022)
+        self.assertIn('2025-11-25', data['error']['data']['supported'])
+
+    def test_batch__is_refused(self):
+        # setup
+        self.request['BODY'] = json.dumps([{'jsonrpc': '2.0', 'method': 'ping', 'id': 1}])
+
+        # do it
+        _status, data = self.call()
+
+        # postcondition
+        self.assertEqual(data['error']['code'], -32600)

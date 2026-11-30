@@ -1,0 +1,47 @@
+<configure
+    xmlns="http://namespaces.zope.org/zope"
+    xmlns:browser="http://namespaces.zope.org/browser">
+
+  <!-- OAuth 2.1 authorization server for @mcp; only active with MCPAPI_OAUTH (config.py) -->
+
+  <browser:page
+      name="@oauth-protected-resource"
+      for="plone.base.interfaces.IPloneSiteRoot"
+      class=".views.ProtectedResourceMetadata"
+      permission="zope2.Public"
+      layer="interaktiv.mcpapi.interfaces.IInteraktivMcpapiLayer"
+      />
+
+  <browser:page
+      name="@oauth-authorization-server"
+      for="plone.base.interfaces.IPloneSiteRoot"
+      class=".views.AuthorizationServerMetadata"
+      permission="zope2.Public"
+      layer="interaktiv.mcpapi.interfaces.IInteraktivMcpapiLayer"
+      />
+
+  <browser:page
+      name="@oauth-register"
+      for="plone.base.interfaces.IPloneSiteRoot"
+      class=".views.Register"
+      permission="zope2.Public"
+      layer="interaktiv.mcpapi.interfaces.IInteraktivMcpapiLayer"
+      />
+
+  <browser:page
+      name="@oauth-authorize"
+      for="plone.base.interfaces.IPloneSiteRoot"
+      class=".views.Authorize"
+      permission="zope2.Public"
+      layer="interaktiv.mcpapi.interfaces.IInteraktivMcpapiLayer"
+      />
+
+  <browser:page
+      name="@oauth-token"
+      for="plone.base.interfaces.IPloneSiteRoot"
+      class=".views.Token"
+      permission="zope2.Public"
+      layer="interaktiv.mcpapi.interfaces.IInteraktivMcpapiLayer"
+      />
+
+</configure>
