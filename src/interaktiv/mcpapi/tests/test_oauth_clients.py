@@ -32,8 +32,6 @@ def settings(**changes):
 
 
 class FakeClaude(BaseHTTPRequestHandler):
-    """Serves client metadata documents over plain http; the tests hand
-    fetch_client_metadata an HTTPConnection in place of HTTPS."""
 
     def do_GET(self):
         port = self.server.server_address[1]
@@ -90,7 +88,6 @@ class TestRedirectAllowed(unittest.TestCase):
             'https://localhost:3118/callback': False,
             'http://localhost.evil.example:3118/callback': False,
             'https://claude.ai:8443/api/mcp/auth_callback': False,
-            # authority tricks: browsers end the host at the backslash, Python at the @
             'http://evil.example\\%41@localhost:1234/callback': False,
             'http://evil.example\\%41 *;@localhost:1234/callback': False,
             'http://user@localhost:3118/callback': False,
@@ -176,7 +173,7 @@ class TestFetchClientMetadata(unittest.TestCase):
         self.assertEqual(metadata['redirect_uris'], [CALLBACK])
 
     def test_fetch_client_metadata__refuses_an_id_not_on_the_list(self):
-        # setup: same host, other path or port
+        # setup
         for allowed in (('https://claude.ai/oauth/client',), (self.base + '/other',)):
             with self.subTest(allowed=allowed):
                 # do it, postcondition
@@ -188,7 +185,7 @@ class TestFetchClientMetadata(unittest.TestCase):
         with self.assertRaises(ClientError):
             self.fetch('/missing')
 
-        # do it, postcondition: no second download
+        # do it, postcondition
         with patch.object(clients, '_download', side_effect=AssertionError('fetched again')):
             with self.assertRaises(ClientError):
                 self.fetch('/missing')

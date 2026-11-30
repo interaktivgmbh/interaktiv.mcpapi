@@ -30,7 +30,6 @@ class TestMCPEndpointView(unittest.TestCase):
         self.request['REQUEST_METHOD'] = 'POST'
         self.request.environ['REQUEST_METHOD'] = 'POST'
         self.request.environ['CONTENT_TYPE'] = 'application/json'
-        # the test user is logged in; as for a client, the credentials came in the header
         self.request._auth = 'Basic dGVzdC11c2VyOnNlY3JldA=='
 
         self.view = api.content.get_view(
@@ -387,7 +386,6 @@ def _anonymous():
 
 
 class TestMCPEndpointHttp(unittest.TestCase):
-    """What the endpoint answers before any tool runs (OAuth off)."""
 
     layer = INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
 
@@ -418,7 +416,7 @@ class TestMCPEndpointHttp(unittest.TestCase):
         self.assertEqual(self.request.response.getHeader('Allow'), 'POST')
 
     def test_text_plain__is_refused(self):
-        # setup: what a cross-site form or fetch without preflight would send
+        # setup
         self.request.environ['CONTENT_TYPE'] = 'text/plain'
 
         # do it
@@ -438,7 +436,7 @@ class TestMCPEndpointHttp(unittest.TestCase):
         self.assertEqual(status, 403)
 
     def test_own_origin__is_allowed(self):
-        # setup: the site's own origin, e.g. http://localhost:55001
+        # setup
         own = urlsplit(self.portal.absolute_url())
         self.request.environ['HTTP_ORIGIN'] = f'{own.scheme}://{own.netloc}'
 
@@ -450,7 +448,7 @@ class TestMCPEndpointHttp(unittest.TestCase):
         self.assertEqual(data, {'jsonrpc': '2.0', 'id': 7, 'result': {}})
 
     def test_login_cookie_without_header__is_refused(self):
-        # setup: the test user is logged in, but nothing came in the header
+        # setup
         self.request._auth = None
 
         # do it
@@ -527,7 +525,6 @@ class TestMCPEndpointHttp(unittest.TestCase):
 
 
 class TestMCPEndpointOAuthUser(unittest.TestCase):
-    """Who the endpoint acts as with an OAuth token."""
 
     layer = INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
 
@@ -565,7 +562,7 @@ class TestMCPEndpointOAuthUser(unittest.TestCase):
         self.assertIn(TEST_USER_ID, transaction.get().user)
 
     def test_token_user_is_looked_up_only_where_it_came_from(self):
-        # do it: the test user lives in the portal, not in the Zope root
+        # do it
         status = self.call_with(TEST_USER_ID, 'root')
 
         # postcondition

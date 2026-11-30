@@ -1,8 +1,3 @@
-"""The OAuth 2.1 authorization server for @mcp: metadata (RFC 8414, RFC
-9728), dynamic client registration (RFC 7591), the login and consent page and
-the token endpoint. Only active when MCPAPI_OAUTH is set (see config.py).
-"""
-
 import base64
 import hashlib
 import hmac
@@ -72,13 +67,11 @@ def oauth_error(request, status, error, description=None):
 
 
 def text(value):
-    """A form value as text; lists and records (e.g. from name:list) count as missing."""
+    # Zope turns name:list fields into lists.
     return value if isinstance(value, str) else ''
 
 
 def _login_key(login, request):
-    """Per login and client address: one login can't lock out everyone, even
-    where all requests come from the same proxy (then it is per login)."""
     material = f'{login.strip().lower()[:LOGIN_MAX_LENGTH]}|{request.getClientAddr()}'
     return hashlib.sha256(material.encode('utf-8')).hexdigest()
 
@@ -93,9 +86,8 @@ def _locked(key):
 
 
 def _record_failure(key):
-    """Bounded: past the limit, stale entries go first, then unlocked ones.
-    Locked ones go only past twice the limit, so flushing one out takes
-    thousands of failed logins, and nobody is ever locked out for good."""
+    # Locked logins are only dropped past twice the limit, so flooding can neither
+    # free them cheaply nor lock everyone out.
     current = time.time()
     cutoff = current - LOGIN_LOCK_SECONDS
 
@@ -129,9 +121,7 @@ def _clear_failures(key):
 
 
 def _authenticate(portal, login, password, request):
-    """The site user and its source, or (None, None). Zope root users (e.g. the
-    initial admin) cannot connect: their token would be Manager everywhere,
-    and the root user folder sends no event when one is deleted."""
+    # Not Zope root users: their token would be Manager everywhere.
     if not login or not password or len(login) > LOGIN_MAX_LENGTH:
         return None, None
 
@@ -155,7 +145,6 @@ class OAuthView(BrowserView):
         if not self.settings.enabled:
             raise NotFound(self.__name__)
 
-        # Server-to-server endpoints and a page that checks its own input.
         alsoProvides(self.request, IDisableCSRFProtection)
         return self.render()
 
@@ -354,8 +343,7 @@ class Authorize(OAuthView):
         return self.template()
 
     def content_security_policy(self):
-        # Browsers apply form-action to the redirect after the form, so the
-        # client's redirect origin must be allowed too.
+        # Browsers apply form-action to the redirect after the form too.
         targets = ["'self'"]
 
         if self.client and self.redirect_host():
@@ -370,7 +358,7 @@ class Authorize(OAuthView):
         return f'{self.settings.api_url}/@oauth-authorize'
 
     def redirect_host(self):
-        """Host and port, rebuilt from the parsed URI, never its raw text."""
+        # Rebuilt from the parsed parts, never the raw text.
         parts = urlsplit(self.params.get('redirect_uri', ''))
 
         if parts.scheme not in ('http', 'https') or not parts.hostname:
@@ -392,7 +380,6 @@ class Token(OAuthView):
             self.request.response.setHeader('Allow', 'POST')
             return oauth_error(self.request, 405, 'invalid_request', 'POST only')
 
-        # OAuth 2.1: parameters only in the body, never in the URL.
         if self.request.get('QUERY_STRING'):
             return oauth_error(self.request, 400, 'invalid_request', 'parameters belong in the request body')
 

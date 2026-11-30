@@ -1,26 +1,3 @@
-"""Settings of the OAuth authorization server, from the environment, because
-they differ per installation (local, staging, live):
-
-MCPAPI_OAUTH                 "1" turns OAuth on: @mcp then requires a token
-                             it issued itself and answers others with 401.
-MCPAPI_PUBLIC_URL            Public URL under which @mcp and the OAuth views
-                             are reached, e.g. https://example.org/++api++
-                             (default: the portal URL).
-MCPAPI_OAUTH_ISSUER          Issuer, e.g. https://example.org (default: the
-                             origin of MCPAPI_PUBLIC_URL). Its metadata must be
-                             served at <issuer>/.well-known/oauth-authorization-server.
-MCPAPI_OAUTH_REDIRECT_URIS   Allowed redirect URIs, separated by spaces or
-                             commas (default: Claude's callback). An http
-                             loopback URI without port allows any port.
-MCPAPI_OAUTH_CLIENT_IDS      Client ID metadata documents that are accepted,
-                             exact URLs (default: the one of claude.ai, Claude
-                             Desktop and the Claude apps).
-MCPAPI_ALLOWED_ORIGINS       Origin headers @mcp accepts besides its own
-                             (default: https://claude.ai).
-MCPAPI_OAUTH_DCR             "1" also allows dynamic client registration
-                             (default off: Claude uses its published identity).
-"""
-
 import os
 import re
 from typing import NamedTuple, Tuple
@@ -77,8 +54,6 @@ def get_settings(portal):
 
 
 def canonical_url(url):
-    """Lowercase scheme and host, no default port, no trailing slash or
-    fragment: the form RFC 8707 resource values are compared in."""
     parts = urlsplit(url.strip())
     scheme = parts.scheme.lower()
     host = (parts.hostname or '').lower()

@@ -2,8 +2,6 @@
     xmlns="http://namespaces.zope.org/zope"
     xmlns:browser="http://namespaces.zope.org/browser">
 
-  <!-- OAuth 2.1 authorization server for @mcp; only active with MCPAPI_OAUTH (config.py) -->
-
   <browser:page
       name="@oauth-protected-resource"
       for="plone.base.interfaces.IPloneSiteRoot"

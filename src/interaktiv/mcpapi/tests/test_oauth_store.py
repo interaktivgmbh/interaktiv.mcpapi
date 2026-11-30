@@ -185,7 +185,7 @@ class TestOAuthStore(unittest.TestCase):
         self.assertEqual([grant['user_id'] for grant in self.store.grants()], ['later'])
 
     def test_reading_does_not_create_the_store(self):
-        # setup: a fresh object without the annotation
+        # setup
         from zope.annotation.interfaces import IAnnotations
         annotations = IAnnotations(self.portal)
         annotations.pop(store_module.ANNOTATION_KEY, None)
@@ -220,9 +220,9 @@ class TestOAuthStore(unittest.TestCase):
         self.assertIsNone(self.store.validate_access(tokens['access_token']))
 
     def test_refresh__a_retry_within_seconds_is_not_taken_for_theft(self):
-        # setup: the client sends the same refresh twice, e.g. after a timeout
+        # setup
         tokens = self.issue()
-        first = self.store.refresh(tokens['refresh_token'], client_id='client-a')
+        self.store.refresh(tokens['refresh_token'], client_id='client-a')
         self.clock.time += 5
 
         # do it
@@ -267,7 +267,7 @@ class TestOAuthStore(unittest.TestCase):
         self.assertIsNone(self.store.validate_access(tokens['access_token']))
 
     def test_refresh__cleans_up_expired_entries_too(self):
-        # setup: a connection that only ever refreshes
+        # setup
         tokens = self.issue()
         for _hour in range(3):
             self.clock.time += 3600
@@ -277,7 +277,7 @@ class TestOAuthStore(unittest.TestCase):
         # do it
         self.store.refresh(tokens['refresh_token'], client_id='client-a')
 
-        # postcondition: one live access token, one live and one rotated refresh token
+        # postcondition
         self.assertEqual(len(self.store._data['access']), 1)
         self.assertLessEqual(len(self.store._data['refresh']), 2)
 
@@ -295,7 +295,6 @@ class TestOAuthStore(unittest.TestCase):
 
 
 class TestRefreshTheft(unittest.TestCase):
-    """Refresh rotation must notice a stolen token and never fork the chain."""
 
     layer = INTERAKTIV_MCPAPI_INTEGRATION_TESTING
 
@@ -311,13 +310,13 @@ class TestRefreshTheft(unittest.TestCase):
         return self.store.refresh(token, client_id='client-a')
 
     def test_theft_is_noticed_even_after_several_rotations(self):
-        # setup: the attacker rotates the stolen token twice
+        # setup
         stolen = self.refresh(self.tokens['refresh_token'])
         self.clock.time += 60
         stolen = self.refresh(stolen['refresh_token'])
         self.clock.time += 3600
 
-        # do it: the real client comes back with the original token
+        # do it
         result = self.refresh(self.tokens['refresh_token'])
 
         # postcondition
@@ -333,7 +332,7 @@ class TestRefreshTheft(unittest.TestCase):
         # do it
         retry = self.refresh(self.tokens['refresh_token'])
 
-        # postcondition: one chain only; the replaced pair is spent
+        # postcondition
         self.assertIsNone(self.store.validate_access(first['access_token']))
         self.assertIsNotNone(self.store.validate_access(retry['access_token']))
         self.assertIsNotNone(self.refresh(retry['refresh_token']))
@@ -374,12 +373,12 @@ class TestRefreshTheft(unittest.TestCase):
         self.assertIsNone(self.store.validate_access(self.tokens['access_token']))
 
     def test_a_retry_by_a_thief_is_noticed_when_the_client_comes_back(self):
-        # setup: the client refreshes, the thief replays the old token at once
+        # setup
         client = self.refresh(self.tokens['refresh_token'])
         thief = self.refresh(self.tokens['refresh_token'])
         self.clock.time += 3600
 
-        # do it: the client uses the token it got
+        # do it
         result = self.refresh(client['refresh_token'])
 
         # postcondition
@@ -412,7 +411,7 @@ class TestRefreshTheft(unittest.TestCase):
         self.assertEqual(self.store.grants(), [])
 
     def test_data_without_the_spent_tree_does_not_crash(self):
-        # setup: data written before spent tokens were recorded
+        # setup
         del self.store._data['rotated']
         store = OAuthStore(self.layer['portal'])
 

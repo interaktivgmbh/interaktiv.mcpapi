@@ -17,8 +17,6 @@ from zope.component import getAdapters, queryMultiAdapter
 from zope.interface import alsoProvides
 from interaktiv.mcpapi.mcp import MAX_RESPONSE_SIZE_BYTES
 
-# Streamable HTTP with plain JSON responses, newest first: initialize answers
-# with the client's version if it is one of these, else with the newest.
 SUPPORTED_PROTOCOL_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 UNSUPPORTED_PROTOCOL_VERSION = -32022
 
@@ -34,8 +32,7 @@ class MCPEndpoint(BrowserView):
             response.setHeader('Allow', 'POST')
             return self._http_error(405, -32600, 'Method not allowed: use POST')
 
-        # A browser can send text/plain cross-site without asking first;
-        # application/json it cannot, so this keeps other sites out.
+        # Browsers send text/plain cross-site without a preflight, application/json not.
         content_type = (self.request.getHeader('Content-Type') or '').split(';')[0].strip().lower()
 
         if content_type != 'application/json':
@@ -49,7 +46,6 @@ class MCPEndpoint(BrowserView):
         if refusal is not None:
             return refusal
 
-        # JSON-RPC over POST, guarded above by content type, origin and credentials.
         alsoProvides(self.request, IDisableCSRFProtection)
 
         version = self.request.getHeader('MCP-Protocol-Version')
@@ -73,7 +69,6 @@ class MCPEndpoint(BrowserView):
         method = data.get('method')
         request_id = data.get('id')
 
-        # Notifications (no id) and responses get no JSON-RPC answer.
         if 'id' not in data or method is None:
             response.setStatus(202)
             response.setHeader('Content-Type', 'text/plain')
@@ -209,8 +204,7 @@ class MCPEndpoint(BrowserView):
             return self._tool_error(request_id, 'Permission denied')
         except Exception as e:
             logger.error(f'Tool {tool_name} execution failed, error: {str(e)}')
-            # Whatever the tool wrote before failing must not be committed. A
-            # failed tool is a result the model can read, not a protocol error.
+            # Nothing a failed tool wrote may be committed.
             transaction.doom()
             return self._tool_error(request_id, 'Internal error')
 
@@ -244,14 +238,14 @@ class MCPEndpoint(BrowserView):
         return json.dumps(self._json_rpc_error(None, code, message))
 
     def _origin_allowed(self):
-        """Requests from browsers carry an Origin; only our own site may call."""
         origin = self.request.getHeader('Origin')
 
         if not origin:
             return True
 
         settings = get_settings(api.portal.get())
-        own = {canonical_url(self._origin(url)) for url in (settings.api_url, settings.issuer, *settings.allowed_origins)}
+        allowed = (settings.api_url, settings.issuer, *settings.allowed_origins)
+        own = {canonical_url(self._origin(url)) for url in allowed}
         return canonical_url(origin) in own
 
     def _origin(self, url):
@@ -259,11 +253,6 @@ class MCPEndpoint(BrowserView):
         return f'{parts.scheme}://{parts.netloc}'
 
     def _authenticate(self):
-        """None if the request may go on, else the 401 answer.
-
-        With OAuth on, only tokens issued by this site for this endpoint
-        count. Without, credentials must come in the Authorization header:
-        a login cookie alone could be sent by any page the user visits."""
         portal = api.portal.get()
         settings = get_settings(portal)
         # Zope moves the Authorization header out of the environment into _auth.
@@ -274,6 +263,7 @@ class MCPEndpoint(BrowserView):
             anonymous = user is None or user.getUserName() == 'Anonymous User'
             if header and anonymous:
                 return self._http_error(401, -32001, 'Invalid credentials')
+            # A login cookie alone could come from any page the user visits.
             if not header and not anonymous:
                 return self._http_error(401, -32001, 'Send credentials in the Authorization header')
             return None
@@ -284,7 +274,6 @@ class MCPEndpoint(BrowserView):
         if not token:
             return self._http_error(401, -32001, 'Authentication required', challenge)
 
-        # The store always lives on the portal, also when @mcp is called on content.
         record = OAuthStore(portal).validate_access(token) if token.startswith(TOKEN_PREFIX) else None
 
         if record is None or canonical_url(record['resource']) != canonical_url(settings.resource):
@@ -300,8 +289,7 @@ class MCPEndpoint(BrowserView):
             user = user.__of__(user_folder)
 
         newSecurityManager(self.request, user)
-        # Zope recorded the anonymous user while publishing; history and undo
-        # should name the person.
+        # Zope published as anonymous; history and undo should name the user.
         self.request['AUTHENTICATED_USER'] = user
         transaction.get().setUser(user.getId(), '/'.join(portal.getPhysicalPath()))
         return None

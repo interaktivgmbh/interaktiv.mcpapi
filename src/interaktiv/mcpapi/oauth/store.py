@@ -1,13 +1,3 @@
-"""Persistent state of the OAuth authorization server: registered clients,
-authorization codes, access and refresh tokens and the grants they belong to.
-
-Codes and tokens are stored only as SHA-256 hashes; whoever reads the
-database cannot use them. A grant is one connection of one user with one
-client: it lists its tokens, and revoking it ends them. The store lives on
-the portal and is only created by the first write, so reads by anonymous
-requests never write to the database.
-"""
-
 import hashlib
 import secrets
 import time
@@ -24,11 +14,10 @@ from interaktiv.mcpapi.oauth import TOKEN_PREFIX
 ANNOTATION_KEY = 'interaktiv.mcpapi.oauth'
 TREES = ('clients', 'codes', 'access', 'refresh', 'rotated', 'grants')
 CLIENT_TTL_SECONDS = 90 * 24 * 3600
-# A client that retries a refresh (timeout, conflict retry) is no thief.
+# Retries after a timeout or conflict are not theft.
 REFRESH_GRACE_SECONDS = 120
 MAX_REFRESH_RETRIES = 3
 MAX_GRANTS_PER_USER_CLIENT = 5
-# Hourly refreshes for the 30 days spent tokens are kept stay well below this.
 MAX_SPENT_PER_GRANT = 1000
 PURGE_INTERVAL_SECONDS = 300
 _LAST_PURGE = {'time': 0}
@@ -52,8 +41,8 @@ class OAuthStore:
         self._annotations = IAnnotations(portal)
         self._data = self._annotations.get(ANNOTATION_KEY)
 
+    # Created on the first write: anonymous requests must not write to the ZODB.
     def _tree(self, name):
-        """For reading: an empty dict while nothing was written yet."""
         return self._data.get(name, {}) if self._data is not None else {}
 
     def _writable(self):
@@ -65,8 +54,6 @@ class OAuthStore:
                 self._data[name] = OOBTree()
 
         return self._data
-
-    # clients
 
     def add_client(self, metadata):
         data = self._writable()
@@ -89,8 +76,6 @@ class OAuthStore:
         for client_id in [key for key, client in clients.items() if client['created'] < cutoff and key not in in_use]:
             del clients[client_id]
 
-    # authorization codes
-
     def issue_code(self, client_id, redirect_uri, user_id, code_challenge, scope, resource, user_source='portal'):
         data = self._writable()
         if not 0 <= now() - _LAST_PURGE['time'] < PURGE_INTERVAL_SECONDS:
@@ -111,8 +96,7 @@ class OAuthStore:
         return code
 
     def redeem_code(self, code):
-        """The code's record, once. A second use revokes what the first gave
-        (RFC 6749 section 4.1.2); the redeemed code stays until it expires."""
+        # A second use revokes what the first gave (RFC 6749 4.1.2).
         codes = self._tree('codes')
         key = digest(code)
         record = codes.get(key)
@@ -135,8 +119,6 @@ class OAuthStore:
         if key in codes:
             codes[key] = dict(codes[key], grant_id=grant_id)
 
-    # tokens
-
     def issue_tokens(self, client_id, user_id, scope, resource, user_source='portal'):
         data = self._writable()
         if not 0 <= now() - _LAST_PURGE['time'] < PURGE_INTERVAL_SECONDS:
@@ -158,13 +140,8 @@ class OAuthStore:
         return self._tokens_for(grant_id)[0]
 
     def refresh(self, refresh_token, client_id):
-        """New tokens for a live refresh token, which is then spent.
-
-        A spent token stays known for as long as it would have lived. Shown
-        again it means someone else holds a copy, and the connection ends.
-        Only a few times, within two minutes and before its successor was
-        used, does it count as a retry; then it replaces that successor, which
-        is spent from then on, so whoever holds it gives themselves away."""
+        # A spent token shown again means someone else holds a copy, except for a
+        # few quick retries; a retry spends the successor it replaces.
         key = digest(refresh_token)
         live = self._tree('refresh').get(key)
 
@@ -209,7 +186,6 @@ class OAuthStore:
         live_spent = [spent for spent in grant.get('spent', ()) if spent in data['rotated']]
 
         if len(live_spent) >= MAX_SPENT_PER_GRANT:
-            # Far more refreshes than any client needs: a loop or an abuse.
             self.revoke_grant(grant['grant_id'])
             return None
 
@@ -235,8 +211,6 @@ class OAuthStore:
 
         return dict(record)
 
-    # grants
-
     def grants(self):
         return sorted((dict(grant) for grant in self._tree('grants').values()), key=lambda grant: grant['created'])
 
@@ -261,10 +235,7 @@ class OAuthStore:
             if grant['user_id'] == user_id:
                 self.revoke_grant(grant['grant_id'])
 
-    # internals
-
     def _cap_grants(self, client_id, user_id):
-        """Reconnecting adds a grant; the oldest go beyond a handful."""
         same = [grant for grant in self.grants() if (grant['client_id'], grant['user_id']) == (client_id, user_id)]
 
         for grant in same[: max(0, len(same) - MAX_GRANTS_PER_USER_CLIENT + 1)]:
@@ -300,7 +271,6 @@ class OAuthStore:
         )
 
     def _tokens_for(self, grant_id):
-        """The new token pair and the keys it is stored under."""
         data = self._data
         grant = data['grants'][grant_id]
         access_token = new_secret()

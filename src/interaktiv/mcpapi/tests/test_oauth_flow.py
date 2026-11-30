@@ -1,7 +1,3 @@
-"""The whole OAuth flow as Claude runs it, over HTTP against the test server:
-discovery, registration, login and consent, code exchange with PKCE, calls
-to @mcp with the token, refresh."""
-
 import base64
 import hashlib
 import json
@@ -416,7 +412,6 @@ class TestToken(OAuthFlowBase):
         status, _headers, renewed = self.token(
             grant_type='refresh_token', refresh_token=tokens['refresh_token'], client_id=tokens['client_id']
         )
-        # a retry within seconds is tolerated, a replay later is not
         later = int(time.time()) + store_module.REFRESH_GRACE_SECONDS + 60
         with patch.object(store_module, 'now', lambda: later):
             replay_status, _headers, replay = self.token(
@@ -443,7 +438,7 @@ class TestMcpWithToken(OAuthFlowBase):
         self.assertEqual([tool['name'] for tool in data['result']['tools']], ['search'])
 
     def test_mcp_with_token_for_another_resource__answers_401(self):
-        # setup: a token issued while the endpoint had another public URL
+        # setup
         tokens = self.connect()
 
         # do it
@@ -499,7 +494,7 @@ class TestWithoutRegistration(OAuthFlowBase):
 
 class TestHardening(OAuthFlowBase):
     def test_lockout_of_one_login_does_not_lock_another(self):
-        # setup: all requests come from the same address, as behind a proxy
+        # setup
         client_id = self.register()
         params = self.authorize_params(client_id, pkce_pair()[1])
         for _attempt in range(5):
@@ -692,7 +687,7 @@ class TestHardeningSecondPass(OAuthFlowBase):
         self.assertEqual(status, 200)
 
     def test_flooding_the_lockout_does_not_lock_out_everyone(self):
-        # setup: many logins locked, more than the table holds
+        # setup
         client_id = self.register()
         params = self.authorize_params(client_id, pkce_pair()[1])
         with patch.object(views, 'LOGIN_MAX_TRACKED', 10):

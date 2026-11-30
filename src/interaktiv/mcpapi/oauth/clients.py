@@ -1,11 +1,3 @@
-"""OAuth clients: registered by Dynamic Client Registration (RFC 7591) or
-identified by a Client ID Metadata Document, whose URL is the client ID.
-
-Both are public clients (no secret) and may only send users back to an
-allowed redirect URI; a client ID document is only fetched when its URL is
-on the allowlist, over https, without redirects and within a size limit.
-"""
-
 import json
 import re
 import time
@@ -20,8 +12,7 @@ CIMD_TIMEOUT_SECONDS = 5
 LOOPBACK_HOSTS = ('localhost', '127.0.0.1')
 MAX_CLIENT_NAME = 200
 MAX_REDIRECT_URIS = 10
-# Browsers and urllib disagree about URLs with these (e.g. a backslash ends the
-# host for a browser, but not for urlsplit), so such redirect URIs are refused.
+# Browsers and urlsplit parse URLs with these differently (e.g. a backslash ends the host).
 UNSAFE_URI_CHARACTERS = re.compile(r'[\\%@#\s\x00-\x1f\x7f]')
 CONTROL_CHARACTERS = re.compile(r'[\x00-\x1f\x7f]+')
 
@@ -41,7 +32,6 @@ def clean_name(value, fallback):
 
 
 def _loopback_port(uri):
-    """The port of a plain http://<loopback>:<port>/... URI, else None."""
     parts = urlsplit(uri)
 
     try:
@@ -57,8 +47,7 @@ def _loopback_port(uri):
 
 
 def redirect_allowed(uri, allowed):
-    """Exact match; an http loopback entry without port matches any port
-    (RFC 8252: native apps listen on a port of their choice)."""
+    # RFC 8252: a loopback entry without port matches any port.
     if not isinstance(uri, str) or UNSAFE_URI_CHARACTERS.search(uri):
         return False
 
@@ -72,9 +61,13 @@ def redirect_allowed(uri, allowed):
 
     for entry in allowed:
         expected = urlsplit(entry)
-        if expected.scheme == 'http' and expected.hostname in LOOPBACK_HOSTS and expected.port is None:
-            if uri == f'http://{expected.netloc}:{port}{expected.path}' + (f'?{expected.query}' if expected.query else ''):
-                return True
+        if expected.scheme != 'http' or expected.hostname not in LOOPBACK_HOSTS or expected.port is not None:
+            continue
+
+        query = f'?{expected.query}' if expected.query else ''
+
+        if uri == f'http://{expected.netloc}:{port}{expected.path}{query}':
+            return True
 
     return False
 
@@ -150,7 +143,7 @@ def fetch_client_metadata(client_id, allowed, connection_class=HTTPSConnection):
     try:
         metadata = _load_client_metadata(client_id, connection_class)
     except ClientError as error:
-        # Fetching blocks a Plone thread; a failing document is not asked again at once.
+        # A fetch blocks a Plone thread, so failures are cached too.
         CIMD_CACHE[client_id] = (time.time() + CIMD_FAILURE_CACHE_SECONDS, error)
         raise
 
@@ -185,7 +178,6 @@ def _load_client_metadata(client_id, connection_class):
 
 
 def resolve_client(client_id, store, settings):
-    """The client's name and redirect URIs, or ClientError."""
     if not isinstance(client_id, str) or not client_id:
         raise ClientError('invalid_client', 'client_id missing')
 
@@ -201,7 +193,6 @@ def resolve_client(client_id, store, settings):
 
 
 def client_redirect_allowed(client, redirect_uri, settings):
-    """The redirect URI must be one the client declared and one we allow."""
     return redirect_allowed(redirect_uri, tuple(client['redirect_uris'])) and redirect_allowed(
         redirect_uri, settings.redirect_uris
     )
