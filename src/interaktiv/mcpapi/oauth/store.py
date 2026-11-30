@@ -22,10 +22,11 @@ from interaktiv.mcpapi.oauth import REFRESH_TTL_SECONDS
 from interaktiv.mcpapi.oauth import TOKEN_PREFIX
 
 ANNOTATION_KEY = 'interaktiv.mcpapi.oauth'
-TREES = ('clients', 'codes', 'access', 'refresh', 'grants')
+TREES = ('clients', 'codes', 'access', 'refresh', 'rotated', 'grants')
 CLIENT_TTL_SECONDS = 90 * 24 * 3600
 # A client that retries a refresh (timeout, conflict retry) is no thief.
 REFRESH_GRACE_SECONDS = 30
+MAX_GRANTS_PER_USER_CLIENT = 5
 PURGE_INTERVAL_SECONDS = 300
 _LAST_PURGE = {'time': 0}
 
@@ -89,7 +90,8 @@ class OAuthStore:
 
     def issue_code(self, client_id, redirect_uri, user_id, code_challenge, scope, resource, user_source='portal'):
         data = self._writable()
-        self._purge()
+        if not 0 <= now() - _LAST_PURGE['time'] < PURGE_INTERVAL_SECONDS:
+            self._purge()
         code = new_secret()
         data['codes'][digest(code)] = {
             'client_id': client_id,
@@ -134,7 +136,9 @@ class OAuthStore:
 
     def issue_tokens(self, client_id, user_id, scope, resource, user_source='portal'):
         data = self._writable()
-        self._purge()
+        if not 0 <= now() - _LAST_PURGE['time'] < PURGE_INTERVAL_SECONDS:
+            self._purge()
+        self._cap_grants(client_id, user_id)
         grant_id = secrets.token_urlsafe(16)
         data['grants'][grant_id] = {
             'grant_id': grant_id,
@@ -148,49 +152,67 @@ class OAuthStore:
             'access': (),
             'refresh': (),
         }
-        return self._tokens_for(grant_id)
+        return self._tokens_for(grant_id)[0]
 
     def refresh(self, refresh_token, client_id):
-        key = digest(refresh_token)
-        record = self._tree('refresh').get(key)
+        """New tokens for a live refresh token, which is then spent.
 
-        if record is None or record['client_id'] != client_id or record['expires'] < now():
+        A spent token stays known for as long as it would have lived. Shown
+        again it means someone else holds a copy, and the connection ends;
+        only once, within seconds and before its successor was used, does it
+        count as a retry, and then it replaces that successor."""
+        key = digest(refresh_token)
+        live = self._tree('refresh').get(key)
+
+        if live is not None:
+            return self._rotate(key, live, client_id)
+
+        spent = self._tree('rotated').get(key)
+
+        if spent is None or spent['client_id'] != client_id or spent['grant_id'] not in self._tree('grants'):
             return None
 
-        grant = self._tree('grants').get(record['grant_id'])
+        retry = (
+            now() - spent['used_at'] <= REFRESH_GRACE_SECONDS
+            and not spent['retried']
+            and spent['successor_refresh'] in self._tree('refresh')
+        )
+
+        if not retry:
+            self.revoke_grant(spent['grant_id'])
+            return None
+
+        self._drop_tokens(spent['grant_id'], spent['successor_access'], spent['successor_refresh'])
+        tokens, access_key, refresh_key = self._tokens_for(spent['grant_id'])
+        self._data['rotated'][key] = dict(
+            spent, retried=True, successor_access=access_key, successor_refresh=refresh_key
+        )
+        return tokens
+
+    def _rotate(self, key, live, client_id):
+        if live['client_id'] != client_id or live['expires'] < now():
+            return None
+
+        grant = self._tree('grants').get(live['grant_id'])
 
         if grant is None:
             return None
 
         data = self._writable()
+        self._drop_tokens(grant['grant_id'], *grant['access'], key)
+        tokens, access_key, refresh_key = self._tokens_for(grant['grant_id'])
+        data['rotated'][key] = {
+            'grant_id': grant['grant_id'],
+            'client_id': client_id,
+            'used_at': now(),
+            'expires': live['expires'],
+            'successor_access': access_key,
+            'successor_refresh': refresh_key,
+            'retried': False,
+        }
+        data['grants'][grant['grant_id']] = dict(data['grants'][grant['grant_id']], refreshed=now())
 
-        if record['used_at'] is not None:
-            if now() - record['used_at'] <= REFRESH_GRACE_SECONDS:
-                return self._tokens_for(grant['grant_id'])
-
-            # A rotated refresh token came back: someone else may hold a copy.
-            self.revoke_grant(grant['grant_id'])
-            return None
-
-        # Only the token rotated now stays known, for the grace period and to
-        # recognise its reuse; older rotated ones and the old access tokens go.
-        for old in grant['refresh']:
-            if old != key and data['refresh'].get(old, {}).get('used_at') is not None:
-                data['refresh'].pop(old, None)
-        for old in grant['access']:
-            data['access'].pop(old, None)
-
-        data['refresh'][key] = dict(record, used_at=now())
-        data['grants'][grant['grant_id']] = dict(
-            grant,
-            refreshed=now(),
-            access=(),
-            refresh=tuple(token for token in grant['refresh'] if token in data['refresh']),
-        )
-
-        tokens = self._tokens_for(grant['grant_id'])
-
-        if now() - _LAST_PURGE['time'] >= PURGE_INTERVAL_SECONDS:
+        if not 0 <= now() - _LAST_PURGE['time'] < PURGE_INTERVAL_SECONDS:
             self._purge()
 
         return tokens
@@ -232,7 +254,29 @@ class OAuthStore:
 
     # internals
 
+    def _cap_grants(self, client_id, user_id):
+        """Reconnecting adds a grant; the oldest go beyond a handful."""
+        same = [grant for grant in self.grants() if (grant['client_id'], grant['user_id']) == (client_id, user_id)]
+
+        for grant in same[: max(0, len(same) - MAX_GRANTS_PER_USER_CLIENT + 1)]:
+            self.revoke_grant(grant['grant_id'])
+
+    def _drop_tokens(self, grant_id, *keys):
+        data = self._data
+
+        for key in keys:
+            data['access'].pop(key, None)
+            data['refresh'].pop(key, None)
+
+        grant = data['grants'][grant_id]
+        data['grants'][grant_id] = dict(
+            grant,
+            access=tuple(key for key in grant['access'] if key not in keys),
+            refresh=tuple(key for key in grant['refresh'] if key not in keys),
+        )
+
     def _tokens_for(self, grant_id):
+        """The new token pair and the keys it is stored under."""
         data = self._data
         grant = data['grants'][grant_id]
         access_token = new_secret()
@@ -254,7 +298,6 @@ class OAuthStore:
             'grant_id': grant_id,
             'client_id': grant['client_id'],
             'expires': issued + REFRESH_TTL_SECONDS,
-            'used_at': None,
         }
         data['grants'][grant_id] = dict(
             grant,
@@ -262,31 +305,33 @@ class OAuthStore:
             refresh=grant['refresh'] + (refresh_key,),
         )
 
-        return {
+        tokens = {
             'access_token': access_token,
             'refresh_token': refresh_token,
             'expires_in': ACCESS_TTL_SECONDS,
             'scope': grant['scope'],
         }
+        return tokens, access_key, refresh_key
 
     def _purge(self):
         data = self._data
         current = now()
         _LAST_PURGE['time'] = current
 
-        for name in ('codes', 'access', 'refresh'):
+        for name in ('codes', 'access', 'refresh', 'rotated'):
             tree = data[name]
             for key in [key for key, record in tree.items() if record['expires'] < current]:
                 del tree[key]
 
         for grant in list(data['grants'].values()):
-            live_access = [key for key in grant['access'] if key in data['access']]
-            live_refresh = [key for key in grant['refresh'] if key in data['refresh']]
-            unused_refresh = [key for key in live_refresh if data['refresh'][key]['used_at'] is None]
+            live_access = tuple(key for key in grant['access'] if key in data['access'])
+            live_refresh = tuple(key for key in grant['refresh'] if key in data['refresh'])
 
-            if not live_access and not unused_refresh:
+            if not live_access and not live_refresh:
                 self.revoke_grant(grant['grant_id'])
-            elif (tuple(live_access), tuple(live_refresh)) != (grant['access'], grant['refresh']):
-                data['grants'][grant['grant_id']] = dict(
-                    grant, access=tuple(live_access), refresh=tuple(live_refresh)
-                )
+            elif (live_access, live_refresh) != (grant['access'], grant['refresh']):
+                data['grants'][grant['grant_id']] = dict(grant, access=live_access, refresh=live_refresh)
+
+        rotated = data['rotated']
+        for key in [key for key, record in rotated.items() if record['grant_id'] not in data['grants']]:
+            del rotated[key]

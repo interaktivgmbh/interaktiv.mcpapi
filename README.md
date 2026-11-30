@@ -48,7 +48,7 @@ Install the addon via the Plone control panel or portal_setup.
 
 | Client | Support | Notes |
 |--------|---------|-------|
-| Claude Code CLI | Yes | `claude mcp add`, with a header or with OAuth |
+| Claude Code CLI | Yes | `claude mcp add` with a header; with OAuth add `https://claude.ai/oauth/claude-code-client-metadata` to `MCPAPI_OAUTH_CLIENT_IDS` and `http://localhost/callback http://127.0.0.1/callback` to `MCPAPI_OAUTH_REDIRECT_URIS` |
 | claude.ai, Claude Desktop, Claude apps | Yes, with OAuth | Settings > Connectors > Add custom connector |
 | ChatGPT (browser) | Yes | Pro/Plus users, Developer mode |
 | ChatGPT Desktop | Yes | Developer mode |
@@ -112,7 +112,8 @@ for existing installations, except that credentials must come in the `Authorizat
 | `MCPAPI_PUBLIC_URL` | public URL under which `@mcp` and the OAuth views are reached, e.g. `https://example.org/++api++` | portal URL |
 | `MCPAPI_OAUTH_ISSUER` | issuer, e.g. `https://example.org` | origin of `MCPAPI_PUBLIC_URL` |
 | `MCPAPI_OAUTH_REDIRECT_URIS` | allowed redirect URIs, space or comma separated; an http loopback URI without port allows any port | `https://claude.ai/api/mcp/auth_callback` |
-| `MCPAPI_OAUTH_CLIENT_IDS` | client ID metadata documents that are accepted, exact URLs | Claude's two: `https://claude.ai/oauth/mcp-oauth-client-metadata`, `https://claude.ai/oauth/claude-code-client-metadata` |
+| `MCPAPI_OAUTH_CLIENT_IDS` | client ID metadata documents that are accepted, exact URLs | `https://claude.ai/oauth/mcp-oauth-client-metadata` (claude.ai, Claude Desktop, Claude apps) |
+| `MCPAPI_ALLOWED_ORIGINS` | `Origin` headers `@mcp` accepts besides the site's own | `https://claude.ai` |
 | `MCPAPI_OAUTH_DCR` | `1` also allows dynamic client registration | off |
 
 Views on the site root (reached through `MCPAPI_PUBLIC_URL`):
@@ -148,13 +149,16 @@ How it is secured:
   the lock is then per login. Plone's own `@login` is not throttled by this add-on.
 - Codes live 60 seconds and work once; a second use revokes what the first one gave. Access
   tokens live one hour and are bound to `@mcp` (RFC 8707 `resource`); refresh tokens live 30 days
-  and rotate. A rotated refresh token used again within 30 seconds counts as a retry, later it
-  revokes the whole connection.
+  and rotate. A spent refresh token stays known as long as it would have lived: shown again, it
+  revokes the whole connection, however many rotations later. The only exception is one retry
+  within 30 seconds before its successor was used, which replaces that successor.
+- A user has at most 5 connections per client; connecting again ends the oldest.
 - Codes and tokens are stored only as SHA-256 hashes (annotation `interaktiv.mcpapi.oauth` on the
-  portal, created on the first write). A token remembers whether its user came from the site or
-  the Zope root and is only resolved there. The control panel lists the connections and revokes
-  them; deleting a user revokes theirs.
+  portal, created on the first write). Only users of the site can connect, not Zope root users
+  such as the initial `admin`: their token would be Manager everywhere. The control panel lists
+  the connections and revokes them; deleting a user revokes theirs. Changing a password does not.
 - The token user becomes the authenticated user of the request, so history and undo name them.
+- A tool that fails dooms the transaction, so nothing it wrote is committed.
 - `@mcp` must be reachable anonymously (View on the site root): Zope checks that before the
   endpoint can look at the token. On a private site OAuth does not work.
 

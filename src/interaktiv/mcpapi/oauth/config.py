@@ -13,7 +13,10 @@ MCPAPI_OAUTH_REDIRECT_URIS   Allowed redirect URIs, separated by spaces or
                              commas (default: Claude's callback). An http
                              loopback URI without port allows any port.
 MCPAPI_OAUTH_CLIENT_IDS      Client ID metadata documents that are accepted,
-                             exact URLs (default: Claude's two published ones).
+                             exact URLs (default: the one of claude.ai, Claude
+                             Desktop and the Claude apps).
+MCPAPI_ALLOWED_ORIGINS       Origin headers @mcp accepts besides its own
+                             (default: https://claude.ai).
 MCPAPI_OAUTH_DCR             "1" also allows dynamic client registration
                              (default off: Claude uses its published identity).
 """
@@ -24,10 +27,7 @@ from typing import NamedTuple, Tuple
 from urllib.parse import urlsplit
 
 CLAUDE_CALLBACK = 'https://claude.ai/api/mcp/auth_callback'
-CLAUDE_CLIENT_IDS = (
-    'https://claude.ai/oauth/mcp-oauth-client-metadata',
-    'https://claude.ai/oauth/claude-code-client-metadata',
-)
+CLAUDE_CLIENT_IDS = ('https://claude.ai/oauth/mcp-oauth-client-metadata',)
 
 
 class Settings(NamedTuple):
@@ -37,6 +37,7 @@ class Settings(NamedTuple):
     redirect_uris: Tuple[str, ...]
     client_ids: Tuple[str, ...]
     dcr_enabled: bool
+    allowed_origins: Tuple[str, ...] = ()
 
     @property
     def resource(self):
@@ -71,6 +72,7 @@ def get_settings(portal):
         redirect_uris=_list(os.environ.get('MCPAPI_OAUTH_REDIRECT_URIS'), (CLAUDE_CALLBACK,)),
         client_ids=_list(os.environ.get('MCPAPI_OAUTH_CLIENT_IDS'), CLAUDE_CLIENT_IDS),
         dcr_enabled=_flag('MCPAPI_OAUTH_DCR'),
+        allowed_origins=_list(os.environ.get('MCPAPI_ALLOWED_ORIGINS'), ('https://claude.ai',)),
     )
 
 
@@ -81,6 +83,10 @@ def canonical_url(url):
     scheme = parts.scheme.lower()
     host = (parts.hostname or '').lower()
     default_port = {'http': 80, 'https': 443}.get(scheme)
-    port = f':{parts.port}' if parts.port and parts.port != default_port else ''
+
+    try:
+        port = f':{parts.port}' if parts.port and parts.port != default_port else ''
+    except ValueError:
+        return ''
     query = f'?{parts.query}' if parts.query else ''
     return f'{scheme}://{host}{port}{parts.path.rstrip("/")}{query}'

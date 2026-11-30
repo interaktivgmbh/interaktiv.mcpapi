@@ -77,7 +77,7 @@ class FakeClaude(BaseHTTPRequestHandler):
 
 class TestRedirectAllowed(unittest.TestCase):
     def test_redirect_allowed(self):
-        allowed = (CALLBACK, 'http://localhost/callback', 'http://127.0.0.1/callback')
+        allowed = (CALLBACK, 'http://localhost/callback', 'http://127.0.0.1/callback', 'http://[::1]/callback')
         cases = {
             CALLBACK: True,
             CALLBACK + '?x=1': False,
@@ -98,6 +98,7 @@ class TestRedirectAllowed(unittest.TestCase):
             'http://localhost:3118/call%62ack': False,
             'http://localhost:3118/callback ': False,
             'http://localhost:abc/callback': False,
+            'http://[::1]:5000/callback': False,
         }
         for uri, expected in cases.items():
             with self.subTest(uri=uri):

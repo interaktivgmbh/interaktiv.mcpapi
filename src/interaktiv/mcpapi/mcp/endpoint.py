@@ -8,6 +8,7 @@ from interaktiv.mcpapi.oauth.store import OAuthStore
 
 from AccessControl import getSecurityManager, Unauthorized
 from AccessControl.SecurityManagement import newSecurityManager
+from ZODB.POSException import ConflictError
 from Products.Five import BrowserView
 from plone import api
 from plone.protect.interfaces import IDisableCSRFProtection
@@ -93,6 +94,7 @@ class MCPEndpoint(BrowserView):
 
         if len(response) > MAX_RESPONSE_SIZE_BYTES:
             logger.warning(f'Response size {len(response)} exceeds limit {MAX_RESPONSE_SIZE_BYTES}')
+            transaction.doom()
             return json.dumps(self._json_rpc_error(
                 request_id,
                 code=-32603,
@@ -145,8 +147,18 @@ class MCPEndpoint(BrowserView):
 
     def _handle_tools_call(self, data, request_id):
         params = data.get('params', {})
+
+        if not isinstance(params, dict):
+            return self._json_rpc_error(request_id, code=-32602, message='params must be an object')
+
         tool_name = params.get('name')
         tool_args = params.get('arguments', {})
+
+        if tool_name is not None and not isinstance(tool_name, str):
+            return self._json_rpc_error(request_id, code=-32602, message='name must be a string')
+
+        if not isinstance(tool_args, dict):
+            return self._json_rpc_error(request_id, code=-32602, message='arguments must be an object')
 
         if not tool_name:
             return self._json_rpc_error(
@@ -189,11 +201,17 @@ class MCPEndpoint(BrowserView):
                     ]
                 }
             }
+        except ConflictError:
+            # Zope retries the whole request.
+            raise
         except Unauthorized:
+            transaction.doom()
             return self._tool_error(request_id, 'Permission denied')
         except Exception as e:
             logger.error(f'Tool {tool_name} execution failed, error: {str(e)}')
-            # A failed tool is a result the model can read, not a protocol error.
+            # Whatever the tool wrote before failing must not be committed. A
+            # failed tool is a result the model can read, not a protocol error.
+            transaction.doom()
             return self._tool_error(request_id, 'Internal error')
 
     def _tool_error(self, request_id, message):
@@ -233,7 +251,7 @@ class MCPEndpoint(BrowserView):
             return True
 
         settings = get_settings(api.portal.get())
-        own = {canonical_url(self._origin(url)) for url in (settings.api_url, settings.issuer)}
+        own = {canonical_url(self._origin(url)) for url in (settings.api_url, settings.issuer, *settings.allowed_origins)}
         return canonical_url(origin) in own
 
     def _origin(self, url):
@@ -272,9 +290,8 @@ class MCPEndpoint(BrowserView):
         if record is None or canonical_url(record['resource']) != canonical_url(settings.resource):
             return self._http_error(401, -32001, 'Invalid token', f'{challenge}, error="invalid_token"')
 
-        root = portal.getPhysicalRoot()
-        user_folder = portal.acl_users if record['user_source'] == 'portal' else root.acl_users
-        user = user_folder.getUserById(record['user_id'])
+        user_folder = portal.acl_users
+        user = user_folder.getUserById(record['user_id']) if record['user_source'] == 'portal' else None
 
         if user is None:
             return self._http_error(401, -32001, 'Invalid token', f'{challenge}, error="invalid_token"')
@@ -286,6 +303,5 @@ class MCPEndpoint(BrowserView):
         # Zope recorded the anonymous user while publishing; history and undo
         # should name the person.
         self.request['AUTHENTICATED_USER'] = user
-        owner = portal if record['user_source'] == 'portal' else root
-        transaction.get().setUser(user.getId(), '/'.join(owner.getPhysicalPath()) or '/')
+        transaction.get().setUser(user.getId(), '/'.join(portal.getPhysicalPath()))
         return None

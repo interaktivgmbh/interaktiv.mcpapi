@@ -26,6 +26,9 @@ class TestOAuthStore(unittest.TestCase):
         patcher = patch.object(store_module, 'now', self.clock)
         patcher.start()
         self.addCleanup(patcher.stop)
+        purge = patch.dict(store_module._LAST_PURGE, {'time': 0})
+        purge.start()
+        self.addCleanup(purge.stop)
         self.store = OAuthStore(self.portal)
 
     def issue(self, user_id='editor'):
@@ -228,7 +231,7 @@ class TestOAuthStore(unittest.TestCase):
         # postcondition
         self.assertIsNotNone(retry)
         self.assertEqual(self.store.validate_access(retry['access_token'])['user_id'], 'editor')
-        self.assertIsNotNone(self.store.refresh(first['refresh_token'], client_id='client-a'))
+        self.assertIsNotNone(self.store.refresh(retry['refresh_token'], client_id='client-a'))
 
     def test_refresh__reuse_after_the_grace_period_still_revokes(self):
         # setup
@@ -289,3 +292,83 @@ class TestOAuthStore(unittest.TestCase):
         # postcondition
         self.assertIsNone(self.store.validate_access(tokens['access_token']))
         self.assertIsNotNone(self.store.validate_access(other['access_token']))
+
+
+class TestRefreshTheft(unittest.TestCase):
+    """Refresh rotation must notice a stolen token and never fork the chain."""
+
+    layer = INTERAKTIV_MCPAPI_INTEGRATION_TESTING
+
+    def setUp(self):
+        self.clock = Clock()
+        patcher = patch.object(store_module, 'now', self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.store = OAuthStore(self.layer['portal'])
+        self.tokens = self.store.issue_tokens(client_id='client-a', user_id='editor', scope='mcp', resource=RESOURCE)
+
+    def refresh(self, token):
+        return self.store.refresh(token, client_id='client-a')
+
+    def test_theft_is_noticed_even_after_several_rotations(self):
+        # setup: the attacker rotates the stolen token twice
+        stolen = self.refresh(self.tokens['refresh_token'])
+        self.clock.time += 60
+        stolen = self.refresh(stolen['refresh_token'])
+        self.clock.time += 3600
+
+        # do it: the real client comes back with the original token
+        result = self.refresh(self.tokens['refresh_token'])
+
+        # postcondition
+        self.assertIsNone(result)
+        self.assertIsNone(self.store.validate_access(stolen['access_token']))
+        self.assertEqual(self.store.grants(), [])
+
+    def test_a_retry_in_the_grace_period_replaces_the_pair_it_replaces(self):
+        # setup
+        first = self.refresh(self.tokens['refresh_token'])
+        self.clock.time += 5
+
+        # do it
+        retry = self.refresh(self.tokens['refresh_token'])
+
+        # postcondition: one chain only
+        self.assertIsNone(self.store.validate_access(first['access_token']))
+        self.assertIsNone(self.refresh(first['refresh_token']))
+        self.assertIsNotNone(self.store.validate_access(retry['access_token']))
+
+    def test_only_one_retry_is_granted(self):
+        # setup
+        self.refresh(self.tokens['refresh_token'])
+        self.refresh(self.tokens['refresh_token'])
+
+        # do it
+        third = self.refresh(self.tokens['refresh_token'])
+
+        # postcondition
+        self.assertIsNone(third)
+        self.assertEqual(self.store.grants(), [])
+
+    def test_no_retry_once_the_new_token_was_used(self):
+        # setup
+        first = self.refresh(self.tokens['refresh_token'])
+        self.refresh(first['refresh_token'])
+
+        # do it
+        replay = self.refresh(self.tokens['refresh_token'])
+
+        # postcondition
+        self.assertIsNone(replay)
+        self.assertEqual(self.store.grants(), [])
+
+    def test_connections_per_user_and_client_are_capped(self):
+        # do it
+        for _connection in range(store_module.MAX_GRANTS_PER_USER_CLIENT + 3):
+            self.clock.time += 1
+            latest = self.store.issue_tokens(client_id='client-a', user_id='editor', scope='mcp', resource=RESOURCE)
+
+        # postcondition
+        self.assertEqual(len(self.store.grants()), store_module.MAX_GRANTS_PER_USER_CLIENT)
+        self.assertIsNotNone(self.store.validate_access(latest['access_token']))
+        self.assertIsNone(self.store.validate_access(self.tokens['access_token']))

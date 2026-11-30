@@ -570,3 +570,56 @@ class TestMCPEndpointOAuthUser(unittest.TestCase):
 
         # postcondition
         self.assertEqual(status, 401)
+
+
+class TestMCPEndpointRobustness(unittest.TestCase):
+    layer = INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
+
+    def setUp(self):
+        self.portal = self.layer['portal']
+        self.request = self.layer['request']
+        setRoles(self.portal, TEST_USER_ID, ['Manager'])
+        self.request['REQUEST_METHOD'] = 'POST'
+        self.request.environ['REQUEST_METHOD'] = 'POST'
+        self.request.environ['CONTENT_TYPE'] = 'application/json'
+        self.request._auth = 'Basic dGVzdC11c2VyOnNlY3JldA=='
+
+    def call(self, payload):
+        self.request['BODY'] = json.dumps(payload)
+        view = api.content.get_view(name='@mcp', context=self.portal, request=self.request)
+        return json.loads(view())
+
+    def test_params_that_are_not_an_object_are_invalid_params(self):
+        for payload in (
+            {'jsonrpc': '2.0', 'method': 'tools/call', 'id': 1, 'params': ['search']},
+            {'jsonrpc': '2.0', 'method': 'tools/call', 'id': 1, 'params': {'name': ['search']}},
+            {'jsonrpc': '2.0', 'method': 'tools/call', 'id': 1, 'params': {'name': 'search', 'arguments': []}},
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.call(payload)['error']['code'], -32602)
+
+    def test_a_failing_tool_leaves_nothing_half_written(self):
+        # setup
+        def write_then_fail(tool, params):
+            self.portal.title = 'changed by a failing tool'
+            raise RuntimeError('boom')
+
+        # do it
+        with patch.object(SearchTool, 'execute', write_then_fail):
+            result = self.call({'jsonrpc': '2.0', 'method': 'tools/call', 'id': 1,
+                                'params': {'name': 'search', 'arguments': {'query': 'x'}}})
+
+        # postcondition
+        self.assertTrue(result['result']['isError'])
+        self.assertTrue(transaction.get().isDoomed())
+        transaction.abort()
+
+    def test_a_conflict_in_a_tool_is_retried_by_zope(self):
+        # setup
+        from ZODB.POSException import ConflictError
+
+        # do it, postcondition
+        with patch.object(SearchTool, 'execute', side_effect=ConflictError()):
+            with self.assertRaises(ConflictError):
+                self.call({'jsonrpc': '2.0', 'method': 'tools/call', 'id': 1,
+                           'params': {'name': 'search', 'arguments': {'query': 'x'}}})

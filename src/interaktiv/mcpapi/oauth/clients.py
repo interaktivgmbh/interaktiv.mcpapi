@@ -17,7 +17,7 @@ CIMD_CACHE_SECONDS = 3600
 CIMD_FAILURE_CACHE_SECONDS = 60
 CIMD_MAX_BYTES = 16 * 1024
 CIMD_TIMEOUT_SECONDS = 5
-LOOPBACK_HOSTS = ('localhost', '127.0.0.1', '[::1]', '::1')
+LOOPBACK_HOSTS = ('localhost', '127.0.0.1')
 MAX_CLIENT_NAME = 200
 MAX_REDIRECT_URIS = 10
 # Browsers and urllib disagree about URLs with these (e.g. a backslash ends the

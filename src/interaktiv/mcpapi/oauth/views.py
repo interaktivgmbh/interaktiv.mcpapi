@@ -89,6 +89,9 @@ def _recent(key, cutoff):
 
 def _locked(key):
     with LOGIN_FAILURES_LOCK:
+        if key not in LOGIN_FAILURES and len(LOGIN_FAILURES) >= 2 * LOGIN_MAX_TRACKED:
+            # Only locked logins left and the table is full: refuse rather than forget them.
+            return True
         return len(_recent(key, time.time() - LOGIN_LOCK_SECONDS)) >= LOGIN_MAX_FAILURES
 
 
@@ -99,12 +102,21 @@ def _record_failure(key):
     with LOGIN_FAILURES_LOCK:
         LOGIN_FAILURES[key] = _recent(key, cutoff) + [current]
 
-        if len(LOGIN_FAILURES) > LOGIN_MAX_TRACKED:
-            for stale in [other for other in LOGIN_FAILURES if not _recent(other, cutoff)]:
-                del LOGIN_FAILURES[stale]
+        if len(LOGIN_FAILURES) <= LOGIN_MAX_TRACKED:
+            return
 
-        while len(LOGIN_FAILURES) > LOGIN_MAX_TRACKED:
-            del LOGIN_FAILURES[min(LOGIN_FAILURES, key=lambda other: LOGIN_FAILURES[other][-1])]
+        for stale in [other for other in LOGIN_FAILURES if not _recent(other, cutoff)]:
+            del LOGIN_FAILURES[stale]
+
+        # Make room among logins that are not locked; a locked one is never forgotten.
+        unlocked = [
+            other for other in LOGIN_FAILURES
+            if other != key and len(LOGIN_FAILURES[other]) < LOGIN_MAX_FAILURES
+        ]
+        unlocked.sort(key=lambda other: LOGIN_FAILURES[other][-1])
+
+        for other in unlocked[: max(0, len(LOGIN_FAILURES) - LOGIN_MAX_TRACKED)]:
+            del LOGIN_FAILURES[other]
 
 
 def _clear_failures(key):
@@ -113,18 +125,14 @@ def _clear_failures(key):
 
 
 def _authenticate(portal, login, password, request):
-    """The user and where it lives ('portal' or 'root'), or (None, None)."""
+    """The site user and its source, or (None, None). Zope root users (e.g. the
+    initial admin) cannot connect: their token would be Manager everywhere,
+    and the root user folder sends no event when one is deleted."""
     if not login or not password or len(login) > LOGIN_MAX_LENGTH:
         return None, None
 
-    root = portal.getPhysicalRoot()
-
-    for source, user_folder in (('portal', portal.acl_users), ('root', root.acl_users)):
-        user = user_folder.authenticate(login, password, request)
-        if user is not None:
-            return user, source
-
-    return None, None
+    user = portal.acl_users.authenticate(login, password, request)
+    return (user, 'portal') if user is not None else (None, None)
 
 
 def pkce_matches(verifier, challenge):

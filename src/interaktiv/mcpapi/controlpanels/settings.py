@@ -11,6 +11,7 @@ from interaktiv.mcpapi import _
 from interaktiv.mcpapi.interfaces import IMCPTool
 from interaktiv.mcpapi.oauth.config import get_settings
 from interaktiv.mcpapi.oauth.store import OAuthStore
+from interaktiv.mcpapi.oauth.views import text
 
 
 class MCPAPISettingsView(BrowserView):
@@ -19,7 +20,7 @@ class MCPAPISettingsView(BrowserView):
     def __call__(self):
         if self.request.get('REQUEST_METHOD') == 'POST' and self.request.form.get('form.revoke'):
             CheckAuthenticator(self.request)
-            OAuthStore(self.context).revoke_grant(self.request.form.get('grant_id', ''))
+            OAuthStore(self.context).revoke_grant(text(self.request.form.get('grant_id')))
             api.portal.show_message(
                 _('trans_label_controlpanel_mcp_api_revoked', default='Connection revoked.'), request=self.request
             )

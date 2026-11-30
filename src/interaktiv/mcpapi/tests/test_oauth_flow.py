@@ -636,3 +636,57 @@ class TestMcpOnContent(OAuthFlowBase):
 
         # postcondition
         self.assertEqual(status, 200, data)
+
+
+class TestHardeningSecondPass(OAuthFlowBase):
+    def test_zope_root_users_cannot_connect(self):
+        # setup
+        from plone.app.testing import SITE_OWNER_NAME, SITE_OWNER_PASSWORD
+        client_id = self.register()
+        params = self.authorize_params(client_id, pkce_pair()[1])
+
+        # do it
+        status, headers, body = self.approve(params, login=SITE_OWNER_NAME, password=SITE_OWNER_PASSWORD)
+
+        # postcondition
+        self.assertEqual(status, 200)
+        self.assertIsNone(headers['Location'])
+        self.assertIn('role="alert"', body.decode())
+
+    def test_a_locked_login_stays_locked_when_the_table_fills(self):
+        # setup
+        client_id = self.register()
+        params = self.authorize_params(client_id, pkce_pair()[1])
+        with patch.object(views, 'LOGIN_MAX_TRACKED', 10):
+            for _attempt in range(5):
+                self.approve(params, password='wrong')
+            for number in range(30):
+                self.approve(params, login=f'junk-{number}', password='wrong')
+
+            # do it
+            status, _headers, _body = self.approve(params)
+
+        # postcondition
+        self.assertEqual(status, 429)
+
+    def test_malformed_resource_is_invalid_target_not_a_server_error(self):
+        # do it
+        status, _headers, data = self.token(
+            grant_type='refresh_token', refresh_token='pmcp_x', client_id='x', resource='https://example.org:abc/x'
+        )
+
+        # postcondition
+        self.assertEqual(status, 400)
+        self.assertEqual(data['error'], 'invalid_target')
+
+    def test_claude_origin_is_accepted(self):
+        # setup
+        tokens = self.connect()
+
+        # do it
+        status, _headers, _data = self.mcp(
+            {'jsonrpc': '2.0', 'method': 'ping', 'id': 1}, tokens['access_token'], headers={'Origin': 'https://claude.ai'}
+        )
+
+        # postcondition
+        self.assertEqual(status, 200)
