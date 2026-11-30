@@ -89,13 +89,13 @@ def _recent(key, cutoff):
 
 def _locked(key):
     with LOGIN_FAILURES_LOCK:
-        if key not in LOGIN_FAILURES and len(LOGIN_FAILURES) >= 2 * LOGIN_MAX_TRACKED:
-            # Only locked logins left and the table is full: refuse rather than forget them.
-            return True
         return len(_recent(key, time.time() - LOGIN_LOCK_SECONDS)) >= LOGIN_MAX_FAILURES
 
 
 def _record_failure(key):
+    """Bounded: past the limit, stale entries go first, then unlocked ones.
+    Locked ones go only past twice the limit, so flushing one out takes
+    thousands of failed logins, and nobody is ever locked out for good."""
     current = time.time()
     cutoff = current - LOGIN_LOCK_SECONDS
 
@@ -108,14 +108,18 @@ def _record_failure(key):
         for stale in [other for other in LOGIN_FAILURES if not _recent(other, cutoff)]:
             del LOGIN_FAILURES[stale]
 
-        # Make room among logins that are not locked; a locked one is never forgotten.
-        unlocked = [
-            other for other in LOGIN_FAILURES
-            if other != key and len(LOGIN_FAILURES[other]) < LOGIN_MAX_FAILURES
-        ]
-        unlocked.sort(key=lambda other: LOGIN_FAILURES[other][-1])
+        def oldest_first(keys):
+            return sorted(keys, key=lambda other: LOGIN_FAILURES[other][-1])
 
-        for other in unlocked[: max(0, len(LOGIN_FAILURES) - LOGIN_MAX_TRACKED)]:
+        others = [other for other in LOGIN_FAILURES if other != key]
+        unlocked = [other for other in others if len(_recent(other, cutoff)) < LOGIN_MAX_FAILURES]
+
+        for other in oldest_first(unlocked)[: max(0, len(LOGIN_FAILURES) - LOGIN_MAX_TRACKED)]:
+            del LOGIN_FAILURES[other]
+
+        locked = [other for other in LOGIN_FAILURES if other != key]
+
+        for other in oldest_first(locked)[: max(0, len(LOGIN_FAILURES) - 2 * LOGIN_MAX_TRACKED)]:
             del LOGIN_FAILURES[other]
 
 

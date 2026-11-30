@@ -417,7 +417,7 @@ class TestToken(OAuthFlowBase):
             grant_type='refresh_token', refresh_token=tokens['refresh_token'], client_id=tokens['client_id']
         )
         # a retry within seconds is tolerated, a replay later is not
-        later = int(time.time()) + 60
+        later = int(time.time()) + store_module.REFRESH_GRACE_SECONDS + 60
         with patch.object(store_module, 'now', lambda: later):
             replay_status, _headers, replay = self.token(
                 grant_type='refresh_token', refresh_token=tokens['refresh_token'], client_id=tokens['client_id']
@@ -690,3 +690,19 @@ class TestHardeningSecondPass(OAuthFlowBase):
 
         # postcondition
         self.assertEqual(status, 200)
+
+    def test_flooding_the_lockout_does_not_lock_out_everyone(self):
+        # setup: many logins locked, more than the table holds
+        client_id = self.register()
+        params = self.authorize_params(client_id, pkce_pair()[1])
+        with patch.object(views, 'LOGIN_MAX_TRACKED', 10):
+            for number in range(25):
+                for _attempt in range(5):
+                    self.approve(params, login=f'junk-{number}', password='wrong')
+
+            # do it
+            status, _headers, _body = self.approve(params)
+
+            # postcondition
+            self.assertEqual(status, 302)
+            self.assertLessEqual(len(views.LOGIN_FAILURES), 20)

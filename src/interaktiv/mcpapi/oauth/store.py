@@ -25,8 +25,11 @@ ANNOTATION_KEY = 'interaktiv.mcpapi.oauth'
 TREES = ('clients', 'codes', 'access', 'refresh', 'rotated', 'grants')
 CLIENT_TTL_SECONDS = 90 * 24 * 3600
 # A client that retries a refresh (timeout, conflict retry) is no thief.
-REFRESH_GRACE_SECONDS = 30
+REFRESH_GRACE_SECONDS = 120
+MAX_REFRESH_RETRIES = 3
 MAX_GRANTS_PER_USER_CLIENT = 5
+# Hourly refreshes for the 30 days spent tokens are kept stay well below this.
+MAX_SPENT_PER_GRANT = 1000
 PURGE_INTERVAL_SECONDS = 300
 _LAST_PURGE = {'time': 0}
 
@@ -51,7 +54,7 @@ class OAuthStore:
 
     def _tree(self, name):
         """For reading: an empty dict while nothing was written yet."""
-        return self._data[name] if self._data is not None else {}
+        return self._data.get(name, {}) if self._data is not None else {}
 
     def _writable(self):
         if self._data is None:
@@ -158,9 +161,10 @@ class OAuthStore:
         """New tokens for a live refresh token, which is then spent.
 
         A spent token stays known for as long as it would have lived. Shown
-        again it means someone else holds a copy, and the connection ends;
-        only once, within seconds and before its successor was used, does it
-        count as a retry, and then it replaces that successor."""
+        again it means someone else holds a copy, and the connection ends.
+        Only a few times, within two minutes and before its successor was
+        used, does it count as a retry; then it replaces that successor, which
+        is spent from then on, so whoever holds it gives themselves away."""
         key = digest(refresh_token)
         live = self._tree('refresh').get(key)
 
@@ -172,20 +176,23 @@ class OAuthStore:
         if spent is None or spent['client_id'] != client_id or spent['grant_id'] not in self._tree('grants'):
             return None
 
+        successor = self._tree('refresh').get(spent['successor_refresh'])
         retry = (
-            now() - spent['used_at'] <= REFRESH_GRACE_SECONDS
-            and not spent['retried']
-            and spent['successor_refresh'] in self._tree('refresh')
+            0 <= now() - spent['used_at'] <= REFRESH_GRACE_SECONDS
+            and spent['retries'] < MAX_REFRESH_RETRIES
+            and successor is not None
         )
 
         if not retry:
             self.revoke_grant(spent['grant_id'])
             return None
 
-        self._drop_tokens(spent['grant_id'], spent['successor_access'], spent['successor_refresh'])
-        tokens, access_key, refresh_key = self._tokens_for(spent['grant_id'])
+        grant_id = spent['grant_id']
+        self._drop_tokens(grant_id, spent['successor_access'], spent['successor_refresh'])
+        self._mark_spent(spent['successor_refresh'], successor, retries=MAX_REFRESH_RETRIES)
+        tokens, access_key, refresh_key = self._tokens_for(grant_id)
         self._data['rotated'][key] = dict(
-            spent, retried=True, successor_access=access_key, successor_refresh=refresh_key
+            spent, retries=spent['retries'] + 1, successor_access=access_key, successor_refresh=refresh_key
         )
         return tokens
 
@@ -199,18 +206,18 @@ class OAuthStore:
             return None
 
         data = self._writable()
+        live_spent = [spent for spent in grant.get('spent', ()) if spent in data['rotated']]
+
+        if len(live_spent) >= MAX_SPENT_PER_GRANT:
+            # Far more refreshes than any client needs: a loop or an abuse.
+            self.revoke_grant(grant['grant_id'])
+            return None
+
         self._drop_tokens(grant['grant_id'], *grant['access'], key)
         tokens, access_key, refresh_key = self._tokens_for(grant['grant_id'])
-        data['rotated'][key] = {
-            'grant_id': grant['grant_id'],
-            'client_id': client_id,
-            'used_at': now(),
-            'expires': live['expires'],
-            'successor_access': access_key,
-            'successor_refresh': refresh_key,
-            'retried': False,
-        }
-        data['grants'][grant['grant_id']] = dict(data['grants'][grant['grant_id']], refreshed=now())
+        self._mark_spent(key, live, successor_access=access_key, successor_refresh=refresh_key)
+        grant = data['grants'][grant['grant_id']]
+        data['grants'][grant['grant_id']] = dict(grant, refreshed=now())
 
         if not 0 <= now() - _LAST_PURGE['time'] < PURGE_INTERVAL_SECONDS:
             self._purge()
@@ -246,6 +253,8 @@ class OAuthStore:
             self._data['access'].pop(key, None)
         for key in grant['refresh']:
             self._data['refresh'].pop(key, None)
+        for key in grant.get('spent', ()):
+            self._data.get('rotated', {}).pop(key, None)
 
     def revoke_user(self, user_id):
         for grant in self.grants():
@@ -260,6 +269,21 @@ class OAuthStore:
 
         for grant in same[: max(0, len(same) - MAX_GRANTS_PER_USER_CLIENT + 1)]:
             self.revoke_grant(grant['grant_id'])
+
+    def _mark_spent(self, key, record, retries=0, successor_access=None, successor_refresh=None):
+        data = self._data
+        data['rotated'][key] = {
+            'grant_id': record['grant_id'],
+            'client_id': record['client_id'],
+            'used_at': now(),
+            'expires': record['expires'],
+            'successor_access': successor_access,
+            'successor_refresh': successor_refresh,
+            'retries': retries,
+        }
+        grant = data['grants'][record['grant_id']]
+        spent = tuple(other for other in grant.get('spent', ()) if other in data['rotated'])
+        data['grants'][record['grant_id']] = dict(grant, spent=spent + (key,))
 
     def _drop_tokens(self, grant_id, *keys):
         data = self._data

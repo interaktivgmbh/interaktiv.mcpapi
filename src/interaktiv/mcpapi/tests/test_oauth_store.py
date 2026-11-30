@@ -128,7 +128,7 @@ class TestOAuthStore(unittest.TestCase):
         # setup
         tokens = self.issue()
         renewed = self.store.refresh(tokens['refresh_token'], client_id='client-a')
-        self.clock.time += 31
+        self.clock.time += store_module.REFRESH_GRACE_SECONDS + 1
 
         # do it
         replayed = self.store.refresh(tokens['refresh_token'], client_id='client-a')
@@ -237,7 +237,7 @@ class TestOAuthStore(unittest.TestCase):
         # setup
         tokens = self.issue()
         renewed = self.store.refresh(tokens['refresh_token'], client_id='client-a')
-        self.clock.time += 31
+        self.clock.time += store_module.REFRESH_GRACE_SECONDS + 1
 
         # do it
         replayed = self.store.refresh(tokens['refresh_token'], client_id='client-a')
@@ -272,7 +272,7 @@ class TestOAuthStore(unittest.TestCase):
         for _hour in range(3):
             self.clock.time += 3600
             tokens = self.store.refresh(tokens['refresh_token'], client_id='client-a')
-        self.clock.time += 31
+        self.clock.time += store_module.REFRESH_GRACE_SECONDS + 1
 
         # do it
         self.store.refresh(tokens['refresh_token'], client_id='client-a')
@@ -333,15 +333,15 @@ class TestRefreshTheft(unittest.TestCase):
         # do it
         retry = self.refresh(self.tokens['refresh_token'])
 
-        # postcondition: one chain only
+        # postcondition: one chain only; the replaced pair is spent
         self.assertIsNone(self.store.validate_access(first['access_token']))
-        self.assertIsNone(self.refresh(first['refresh_token']))
         self.assertIsNotNone(self.store.validate_access(retry['access_token']))
+        self.assertIsNotNone(self.refresh(retry['refresh_token']))
 
-    def test_only_one_retry_is_granted(self):
+    def test_retries_are_limited(self):
         # setup
-        self.refresh(self.tokens['refresh_token'])
-        self.refresh(self.tokens['refresh_token'])
+        for _retry in range(store_module.MAX_REFRESH_RETRIES + 1):
+            self.refresh(self.tokens['refresh_token'])
 
         # do it
         third = self.refresh(self.tokens['refresh_token'])
@@ -372,3 +372,49 @@ class TestRefreshTheft(unittest.TestCase):
         self.assertEqual(len(self.store.grants()), store_module.MAX_GRANTS_PER_USER_CLIENT)
         self.assertIsNotNone(self.store.validate_access(latest['access_token']))
         self.assertIsNone(self.store.validate_access(self.tokens['access_token']))
+
+    def test_a_retry_by_a_thief_is_noticed_when_the_client_comes_back(self):
+        # setup: the client refreshes, the thief replays the old token at once
+        client = self.refresh(self.tokens['refresh_token'])
+        thief = self.refresh(self.tokens['refresh_token'])
+        self.clock.time += 3600
+
+        # do it: the client uses the token it got
+        result = self.refresh(client['refresh_token'])
+
+        # postcondition
+        self.assertIsNone(result)
+        self.assertIsNone(self.refresh(thief['refresh_token']))
+        self.assertEqual(self.store.grants(), [])
+
+    def test_a_slow_retry_within_two_minutes_still_counts_as_retry(self):
+        # setup
+        self.refresh(self.tokens['refresh_token'])
+        self.clock.time += 100
+
+        # do it
+        retry = self.refresh(self.tokens['refresh_token'])
+
+        # postcondition
+        self.assertIsNotNone(retry)
+
+    def test_endless_refreshing_ends_the_connection(self):
+        # setup
+        tokens = self.tokens
+
+        # do it
+        with patch.object(store_module, 'MAX_SPENT_PER_GRANT', 5):
+            for _round in range(6):
+                self.clock.time += 200
+                tokens = self.refresh(tokens['refresh_token']) or tokens
+
+        # postcondition
+        self.assertEqual(self.store.grants(), [])
+
+    def test_data_without_the_spent_tree_does_not_crash(self):
+        # setup: data written before spent tokens were recorded
+        del self.store._data['rotated']
+        store = OAuthStore(self.layer['portal'])
+
+        # do it, postcondition
+        self.assertIsNone(store.refresh('pmcp_unknown', client_id='client-a'))

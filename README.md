@@ -146,12 +146,16 @@ How it is secured:
 - The login page names the client and where it sends the user back and cannot be framed. After
   5 failed attempts it locks that login from that address for 15 minutes. Behind a proxy all
   requests share one address unless Zope trusts the proxy (`trusted-proxy` in `zope.conf`), so
-  the lock is then per login. Plone's own `@login` is not throttled by this add-on.
+  the lock is then per login. The table of failures is bounded and never locks everybody out;
+  pushing a locked login out of it takes thousands of failed logins. Plone's own `@login` is not
+  throttled by this add-on.
 - Codes live 60 seconds and work once; a second use revokes what the first one gave. Access
   tokens live one hour and are bound to `@mcp` (RFC 8707 `resource`); refresh tokens live 30 days
   and rotate. A spent refresh token stays known as long as it would have lived: shown again, it
-  revokes the whole connection, however many rotations later. The only exception is one retry
-  within 30 seconds before its successor was used, which replaces that successor.
+  revokes the whole connection, however many rotations later. The only exception are up to 3
+  retries within 2 minutes before its successor was used (a client retrying after a timeout); a
+  retry replaces that successor, which is spent from then on. A connection that refreshes far
+  more often than any client needs (1000 spent tokens) ends.
 - A user has at most 5 connections per client; connecting again ends the oldest.
 - Codes and tokens are stored only as SHA-256 hashes (annotation `interaktiv.mcpapi.oauth` on the
   portal, created on the first write). Only users of the site can connect, not Zope root users
