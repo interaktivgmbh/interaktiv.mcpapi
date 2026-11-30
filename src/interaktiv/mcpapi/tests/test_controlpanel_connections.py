@@ -76,3 +76,21 @@ class TestConnections(unittest.TestCase):
         self.assertIn('Claude', page)
         self.assertIn('claude.ai', page)
         self.assertEqual(page.count('name="grant_id"'), 2)
+
+
+class TestUserDeletion(unittest.TestCase):
+    layer = INTERAKTIV_MCPAPI_INTEGRATION_TESTING
+
+    def test_deleting_a_user_ends_their_connections(self):
+        # setup
+        portal = self.layer['portal']
+        setRoles(portal, TEST_USER_ID, ['Manager'])
+        user = api.user.create(email='leaving@example.org', username='leaving', password='a-Long-password-1')
+        store = OAuthStore(portal)
+        tokens = store.issue_tokens(client_id='client', user_id=user.getId(), scope='mcp', resource=RESOURCE)
+
+        # do it
+        api.user.delete(user=user)
+
+        # postcondition
+        self.assertIsNone(OAuthStore(portal).validate_access(tokens['access_token']))

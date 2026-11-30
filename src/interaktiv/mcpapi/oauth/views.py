@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import threading
 import time
 from urllib.parse import urlencode, urlsplit
@@ -31,7 +32,10 @@ LOGIN_FAILURES = {}
 LOGIN_FAILURES_LOCK = threading.Lock()
 LOGIN_LOCK_SECONDS = 15 * 60
 LOGIN_MAX_FAILURES = 5
+LOGIN_MAX_TRACKED = 10000
+LOGIN_MAX_LENGTH = 256
 MAX_CLIENTS = 5000
+PKCE_VERIFIER = re.compile(r'^[A-Za-z0-9\-._~]{43,128}$')
 MAX_REGISTRATION_BYTES = 16 * 1024
 AUTHORIZE_PARAMS = (
     'response_type',
@@ -67,45 +71,64 @@ def oauth_error(request, status, error, description=None):
     return json_response(request, status, data)
 
 
-def _login_keys(login, request):
-    return (f'login:{login.strip().lower()}', f'ip:{request.getClientAddr()}')
+def text(value):
+    """A form value as text; lists and records (e.g. from name:list) count as missing."""
+    return value if isinstance(value, str) else ''
 
 
-def _locked(keys):
-    cutoff = time.time() - LOGIN_LOCK_SECONDS
+def _login_key(login, request):
+    """Per login and client address: one login can't lock out everyone, even
+    where all requests come from the same proxy (then it is per login)."""
+    material = f'{login.strip().lower()[:LOGIN_MAX_LENGTH]}|{request.getClientAddr()}'
+    return hashlib.sha256(material.encode('utf-8')).hexdigest()
+
+
+def _recent(key, cutoff):
+    return [moment for moment in LOGIN_FAILURES.get(key, ()) if moment > cutoff]
+
+
+def _locked(key):
+    with LOGIN_FAILURES_LOCK:
+        return len(_recent(key, time.time() - LOGIN_LOCK_SECONDS)) >= LOGIN_MAX_FAILURES
+
+
+def _record_failure(key):
+    current = time.time()
+    cutoff = current - LOGIN_LOCK_SECONDS
 
     with LOGIN_FAILURES_LOCK:
-        for key in keys:
-            recent = [moment for moment in LOGIN_FAILURES.get(key, []) if moment > cutoff]
-            LOGIN_FAILURES[key] = recent
-            if len(recent) >= LOGIN_MAX_FAILURES:
-                return True
+        LOGIN_FAILURES[key] = _recent(key, cutoff) + [current]
 
-    return False
+        if len(LOGIN_FAILURES) > LOGIN_MAX_TRACKED:
+            for stale in [other for other in LOGIN_FAILURES if not _recent(other, cutoff)]:
+                del LOGIN_FAILURES[stale]
+
+        while len(LOGIN_FAILURES) > LOGIN_MAX_TRACKED:
+            del LOGIN_FAILURES[min(LOGIN_FAILURES, key=lambda other: LOGIN_FAILURES[other][-1])]
 
 
-def _record_failure(keys):
+def _clear_failures(key):
     with LOGIN_FAILURES_LOCK:
-        for key in keys:
-            LOGIN_FAILURES.setdefault(key, []).append(time.time())
+        LOGIN_FAILURES.pop(key, None)
 
 
 def _authenticate(portal, login, password, request):
-    if not login or not password:
-        return None
+    """The user and where it lives ('portal' or 'root'), or (None, None)."""
+    if not login or not password or len(login) > LOGIN_MAX_LENGTH:
+        return None, None
 
     root = portal.getPhysicalRoot()
 
-    for user_folder in (portal.acl_users, root.acl_users):
+    for source, user_folder in (('portal', portal.acl_users), ('root', root.acl_users)):
         user = user_folder.authenticate(login, password, request)
         if user is not None:
-            return user
+            return user, source
 
-    return None
+    return None, None
 
 
 def pkce_matches(verifier, challenge):
-    if not verifier or not challenge or not 43 <= len(verifier) <= 128:
+    if not challenge or not PKCE_VERIFIER.match(verifier or ''):
         return False
 
     computed = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii', 'replace')).digest())
@@ -151,14 +174,20 @@ class AuthorizationServerMetadata(OAuthView):
 
     def render(self):
         api_url = self.settings.api_url
+        metadata = {
+            'issuer': self.settings.issuer,
+            'authorization_endpoint': f'{api_url}/@oauth-authorize',
+            'token_endpoint': f'{api_url}/@oauth-token',
+        }
+
+        if self.settings.dcr_enabled:
+            metadata['registration_endpoint'] = f'{api_url}/@oauth-register'
+
         return json_response(
             self.request,
             200,
             {
-                'issuer': self.settings.issuer,
-                'authorization_endpoint': f'{api_url}/@oauth-authorize',
-                'token_endpoint': f'{api_url}/@oauth-token',
-                'registration_endpoint': f'{api_url}/@oauth-register',
+                **metadata,
                 'scopes_supported': [SCOPE],
                 'response_types_supported': ['code'],
                 'response_modes_supported': ['query'],
@@ -174,6 +203,9 @@ class AuthorizationServerMetadata(OAuthView):
 class Register(OAuthView):
 
     def render(self):
+        if not self.settings.dcr_enabled:
+            raise NotFound(self.__name__)
+
         if self.method() != 'POST':
             self.request.response.setHeader('Allow', 'POST')
             return oauth_error(self.request, 405, 'invalid_request', 'POST only')
@@ -191,9 +223,15 @@ class Register(OAuthView):
             return oauth_error(self.request, 400, error.error, error.description)
 
         store = OAuthStore(self.context)
-        store.remove_oldest_clients(keep=MAX_CLIENTS - 1)
+
+        if store.client_count() >= MAX_CLIENTS:
+            store.remove_expired_clients()
+
+        if store.client_count() >= MAX_CLIENTS:
+            return oauth_error(self.request, 503, 'temporarily_unavailable', 'too many registered clients')
+
         client_id = store.add_client(metadata)
-        logger.info(f'OAuth client registered: {client_id} ({metadata["client_name"]})')
+        logger.info(f'OAuth client registered: {client_id} ({metadata["client_name"]!r})')
 
         return json_response(
             self.request,
@@ -206,7 +244,7 @@ class Authorize(OAuthView):
     template = ViewPageTemplateFile('templates/authorize.pt')
 
     def render(self):
-        self.params = {name: self.request.form.get(name, '') for name in AUTHORIZE_PARAMS}
+        self.params = {name: text(self.request.form.get(name)) for name in AUTHORIZE_PARAMS}
         self.error = None
         self.error_message = None
         self.client = None
@@ -248,29 +286,31 @@ class Authorize(OAuthView):
         return None
 
     def login(self, store):
-        login = self.request.form.get('login', '')
-        keys = _login_keys(login, self.request)
+        login = text(self.request.form.get('login'))
+        key = _login_key(login, self.request)
 
-        if _locked(keys):
+        if _locked(key):
             self.error = 'locked'
             return self.page(status=429)
 
-        user = _authenticate(self.context, login, self.request.form.get('password', ''), self.request)
+        user, source = _authenticate(self.context, login, text(self.request.form.get('password')), self.request)
 
         if user is None:
-            _record_failure(keys)
+            _record_failure(key)
             self.error = 'failed'
             return self.page()
 
+        _clear_failures(key)
         code = store.issue_code(
             client_id=self.params['client_id'],
             redirect_uri=self.params['redirect_uri'],
             user_id=user.getId(),
+            user_source=source,
             code_challenge=self.params['code_challenge'],
             scope=SCOPE,
             resource=self.settings.resource,
         )
-        logger.info(f'OAuth access granted by {user.getId()} to {self.client["client_name"]}')
+        logger.info(f'OAuth access granted by {user.getId()!r} ({source}) to {self.client["client_name"]!r}')
         return self.redirect({'code': code})
 
     def redirect(self, values):
@@ -305,10 +345,9 @@ class Authorize(OAuthView):
         # Browsers apply form-action to the redirect after the form, so the
         # client's redirect origin must be allowed too.
         targets = ["'self'"]
-        redirect = urlsplit(self.params.get('redirect_uri', '')) if self.client else None
 
-        if redirect and redirect.scheme in ('http', 'https'):
-            targets.append(f'{redirect.scheme}://{redirect.netloc}')
+        if self.client and self.redirect_host():
+            targets.append(f'{urlsplit(self.params["redirect_uri"]).scheme}://{self.redirect_host()}')
 
         return (
             "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
@@ -319,7 +358,13 @@ class Authorize(OAuthView):
         return f'{self.settings.api_url}/@oauth-authorize'
 
     def redirect_host(self):
-        return urlsplit(self.params['redirect_uri']).netloc
+        """Host and port, rebuilt from the parsed URI, never its raw text."""
+        parts = urlsplit(self.params.get('redirect_uri', ''))
+
+        if parts.scheme not in ('http', 'https') or not parts.hostname:
+            return ''
+
+        return f'{parts.hostname}:{parts.port}' if parts.port else parts.hostname
 
     def site_title(self):
         return self.context.Title()
@@ -335,7 +380,11 @@ class Token(OAuthView):
             self.request.response.setHeader('Allow', 'POST')
             return oauth_error(self.request, 405, 'invalid_request', 'POST only')
 
-        form = self.request.form
+        # OAuth 2.1: parameters only in the body, never in the URL.
+        if self.request.get('QUERY_STRING'):
+            return oauth_error(self.request, 400, 'invalid_request', 'parameters belong in the request body')
+
+        form = {name: text(value) for name, value in self.request.form.items()}
         grant_type = form.get('grant_type')
         store = OAuthStore(self.context)
 
@@ -366,15 +415,21 @@ class Token(OAuthView):
         if record is None:
             return None
 
-        if record['client_id'] != form['client_id'] or record['redirect_uri'] != form.get('redirect_uri'):
+        if record['client_id'] != form['client_id']:
+            return None
+
+        if form.get('redirect_uri') and form['redirect_uri'] != record['redirect_uri']:
             return None
 
         if not pkce_matches(form.get('code_verifier', ''), record['code_challenge']):
             return None
 
-        return store.issue_tokens(
+        tokens = store.issue_tokens(
             client_id=record['client_id'],
             user_id=record['user_id'],
+            user_source=record['user_source'],
             scope=record['scope'],
             resource=record['resource'],
         )
+        store.bind_code(form.get('code', ''), store.validate_access(tokens['access_token'])['grant_id'])
+        return tokens

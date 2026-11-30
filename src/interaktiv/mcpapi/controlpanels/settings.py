@@ -7,6 +7,7 @@ from plone import api
 from plone.protect import CheckAuthenticator
 from zope.component import getAdapters
 
+from interaktiv.mcpapi import _
 from interaktiv.mcpapi.interfaces import IMCPTool
 from interaktiv.mcpapi.oauth.config import get_settings
 from interaktiv.mcpapi.oauth.store import OAuthStore
@@ -19,7 +20,9 @@ class MCPAPISettingsView(BrowserView):
         if self.request.get('REQUEST_METHOD') == 'POST' and self.request.form.get('form.revoke'):
             CheckAuthenticator(self.request)
             OAuthStore(self.context).revoke_grant(self.request.form.get('grant_id', ''))
-            api.portal.show_message('Connection revoked.', request=self.request)
+            api.portal.show_message(
+                _('trans_label_controlpanel_mcp_api_revoked', default='Connection revoked.'), request=self.request
+            )
 
         return self.template(self)
 
@@ -65,4 +68,4 @@ class MCPAPISettingsView(BrowserView):
         return client['client_name'] if client else client_id
 
     def _format(self, timestamp):
-        return datetime.fromtimestamp(timestamp).strftime('%Y-%m-%d %H:%M') if timestamp else ''
+        return datetime.fromtimestamp(timestamp).astimezone().strftime('%Y-%m-%d %H:%M %Z') if timestamp else ''

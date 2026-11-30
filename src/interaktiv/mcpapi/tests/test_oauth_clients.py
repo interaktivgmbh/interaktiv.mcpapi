@@ -24,7 +24,8 @@ def settings(**changes):
         'api_url': 'https://example.org/++api++',
         'issuer': 'https://example.org',
         'redirect_uris': (CALLBACK,),
-        'client_id_hosts': ('127.0.0.1',),
+        'client_ids': (),
+        'dcr_enabled': True,
     }
     values.update(changes)
     return Settings(**values)
@@ -89,6 +90,14 @@ class TestRedirectAllowed(unittest.TestCase):
             'https://localhost:3118/callback': False,
             'http://localhost.evil.example:3118/callback': False,
             'https://claude.ai:8443/api/mcp/auth_callback': False,
+            # authority tricks: browsers end the host at the backslash, Python at the @
+            'http://evil.example\\%41@localhost:1234/callback': False,
+            'http://evil.example\\%41 *;@localhost:1234/callback': False,
+            'http://user@localhost:3118/callback': False,
+            'http://localhost:3118/callback#x': False,
+            'http://localhost:3118/call%62ack': False,
+            'http://localhost:3118/callback ': False,
+            'http://localhost:abc/callback': False,
         }
         for uri, expected in cases.items():
             with self.subTest(uri=uri):
@@ -107,6 +116,13 @@ class TestValidateRegistration(unittest.TestCase):
         self.assertEqual(metadata['client_name'], 'Claude')
         self.assertEqual(metadata['redirect_uris'], [CALLBACK])
         self.assertEqual(metadata['token_endpoint_auth_method'], 'none')
+
+    def test_validate_registration__strips_control_characters_from_the_name(self):
+        # do it
+        metadata = validate_registration({'client_name': 'A\r\nB', 'redirect_uris': [CALLBACK]}, settings())
+
+        # postcondition
+        self.assertEqual(metadata['client_name'], 'A B')
 
     def test_validate_registration__refuses_a_foreign_redirect(self):
         # do it, postcondition
@@ -144,8 +160,11 @@ class TestFetchClientMetadata(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def fetch(self, path, hosts=('127.0.0.1',)):
-        return fetch_client_metadata(self.base + path, hosts, connection_class=HTTPConnection)
+    def fetch(self, path, allowed=None):
+        client_id = self.base + path
+        return fetch_client_metadata(
+            client_id, allowed if allowed is not None else (client_id,), connection_class=HTTPConnection
+        )
 
     def test_fetch_client_metadata__returns_the_document(self):
         # do it
@@ -155,15 +174,43 @@ class TestFetchClientMetadata(unittest.TestCase):
         self.assertEqual(metadata['client_name'], 'Claude')
         self.assertEqual(metadata['redirect_uris'], [CALLBACK])
 
-    def test_fetch_client_metadata__refuses_a_host_not_on_the_list(self):
-        # do it, postcondition
+    def test_fetch_client_metadata__refuses_an_id_not_on_the_list(self):
+        # setup: same host, other path or port
+        for allowed in (('https://claude.ai/oauth/client',), (self.base + '/other',)):
+            with self.subTest(allowed=allowed):
+                # do it, postcondition
+                with self.assertRaises(ClientError):
+                    self.fetch('/client', allowed=allowed)
+
+    def test_fetch_client_metadata__remembers_a_failure_for_a_while(self):
+        # setup
         with self.assertRaises(ClientError):
-            self.fetch('/client', hosts=('claude.ai',))
+            self.fetch('/missing')
+
+        # do it, postcondition: no second download
+        with patch.object(clients, '_download', side_effect=AssertionError('fetched again')):
+            with self.assertRaises(ClientError):
+                self.fetch('/missing')
+
+    def test_fetch_client_metadata__strips_control_characters_from_the_name(self):
+        # setup
+        clients.CIMD_CACHE.clear()
+
+        # do it
+        with patch.object(clients, '_download', return_value=json.dumps({
+            'client_id': self.base + '/client',
+            'client_name': 'Claude\nINFO forged log line',
+            'redirect_uris': [CALLBACK],
+        }).encode()):
+            metadata = self.fetch('/client')
+
+        # postcondition
+        self.assertEqual(metadata['client_name'], 'Claude INFO forged log line')
 
     def test_fetch_client_metadata__refuses_plain_http(self):
         # do it, postcondition
         with self.assertRaises(ClientError):
-            fetch_client_metadata('http://127.0.0.1/client', ('127.0.0.1',))
+            fetch_client_metadata('http://127.0.0.1/client', ('http://127.0.0.1/client',))
 
     def test_fetch_client_metadata__refuses_a_document_for_another_id(self):
         # do it, postcondition
@@ -231,8 +278,17 @@ class TestResolveClient(unittest.TestCase):
 
         # do it
         with patch.object(clients, 'fetch_client_metadata', return_value=document) as fetch:
-            client = resolve_client('https://claude.ai/client', store, settings(client_id_hosts=('claude.ai',)))
+            client = resolve_client('https://claude.ai/client', store, settings(client_ids=('https://claude.ai/client',)))
 
         # postcondition
-        fetch.assert_called_once_with('https://claude.ai/client', ('claude.ai',))
+        fetch.assert_called_once_with('https://claude.ai/client', ('https://claude.ai/client',))
         self.assertEqual(client['client_name'], 'Claude')
+
+    def test_resolve_client__ignores_registered_clients_when_registration_is_off(self):
+        # setup
+        store = OAuthStore(self.layer['portal'])
+        client_id = store.add_client({'client_name': 'Claude', 'redirect_uris': [CALLBACK]})
+
+        # do it, postcondition
+        with self.assertRaises(ClientError):
+            resolve_client(client_id, store, settings(dcr_enabled=False))

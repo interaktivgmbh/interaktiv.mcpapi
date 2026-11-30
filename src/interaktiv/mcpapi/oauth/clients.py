@@ -2,22 +2,28 @@
 identified by a Client ID Metadata Document, whose URL is the client ID.
 
 Both are public clients (no secret) and may only send users back to an
-allowed redirect URI; a client ID document is only fetched from an allowed
-host, over https, without redirects and within a size limit.
+allowed redirect URI; a client ID document is only fetched when its URL is
+on the allowlist, over https, without redirects and within a size limit.
 """
 
 import json
+import re
 import time
 from http.client import HTTPException, HTTPSConnection
 from urllib.parse import urlsplit
 
 CIMD_CACHE = {}
 CIMD_CACHE_SECONDS = 3600
+CIMD_FAILURE_CACHE_SECONDS = 60
 CIMD_MAX_BYTES = 16 * 1024
 CIMD_TIMEOUT_SECONDS = 5
 LOOPBACK_HOSTS = ('localhost', '127.0.0.1', '[::1]', '::1')
 MAX_CLIENT_NAME = 200
 MAX_REDIRECT_URIS = 10
+# Browsers and urllib disagree about URLs with these (e.g. a backslash ends the
+# host for a browser, but not for urlsplit), so such redirect URIs are refused.
+UNSAFE_URI_CHARACTERS = re.compile(r'[\\%@#\s\x00-\x1f\x7f]')
+CONTROL_CHARACTERS = re.compile(r'[\x00-\x1f\x7f]+')
 
 
 class ClientError(Exception):
@@ -27,28 +33,48 @@ class ClientError(Exception):
         self.description = description
 
 
+def clean_name(value, fallback):
+    if not isinstance(value, str) or not value.strip():
+        return fallback
+
+    return CONTROL_CHARACTERS.sub(' ', value).strip()[:MAX_CLIENT_NAME]
+
+
+def _loopback_port(uri):
+    """The port of a plain http://<loopback>:<port>/... URI, else None."""
+    parts = urlsplit(uri)
+
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+
+    if parts.scheme != 'http' or parts.hostname not in LOOPBACK_HOSTS or port is None:
+        return None
+
+    host = parts.netloc[: -len(f':{port}')]
+    return port if host == parts.hostname and parts.netloc == f'{host}:{port}' else None
+
+
 def redirect_allowed(uri, allowed):
     """Exact match; an http loopback entry without port matches any port
     (RFC 8252: native apps listen on a port of their choice)."""
+    if not isinstance(uri, str) or UNSAFE_URI_CHARACTERS.search(uri):
+        return False
+
     if uri in allowed:
         return True
 
-    parts = urlsplit(uri)
+    port = _loopback_port(uri)
+
+    if port is None:
+        return False
 
     for entry in allowed:
         expected = urlsplit(entry)
-        loopback = expected.scheme == 'http' and expected.hostname in LOOPBACK_HOSTS and expected.port is None
-
-        if not loopback:
-            continue
-
-        if (parts.scheme, parts.hostname, parts.path, parts.query) == (
-            expected.scheme,
-            expected.hostname,
-            expected.path,
-            expected.query,
-        ):
-            return True
+        if expected.scheme == 'http' and expected.hostname in LOOPBACK_HOSTS and expected.port is None:
+            if uri == f'http://{expected.netloc}:{port}{expected.path}' + (f'?{expected.query}' if expected.query else ''):
+                return True
 
     return False
 
@@ -73,13 +99,13 @@ def validate_registration(body, settings):
     if auth_method != 'none':
         raise ClientError('invalid_client_metadata', 'only public clients (token_endpoint_auth_method "none")')
 
-    client_name = body.get('client_name') or 'MCP client'
+    client_name = body.get('client_name')
 
-    if not isinstance(client_name, str):
+    if client_name is not None and not isinstance(client_name, str):
         raise ClientError('invalid_client_metadata', 'client_name must be a string')
 
     return {
-        'client_name': client_name[:MAX_CLIENT_NAME],
+        'client_name': clean_name(client_name, 'MCP client'),
         'redirect_uris': _redirect_uris(body.get('redirect_uris'), settings, 'invalid_redirect_uri'),
         'token_endpoint_auth_method': 'none',
         'grant_types': ['authorization_code', 'refresh_token'],
@@ -110,16 +136,33 @@ def _download(url, connection_class):
     return body
 
 
-def fetch_client_metadata(client_id, hosts, connection_class=HTTPSConnection):
+def fetch_client_metadata(client_id, allowed, connection_class=HTTPSConnection):
+    if client_id not in allowed:
+        raise ClientError('invalid_client', 'client ID not allowed')
+
     cached = CIMD_CACHE.get(client_id)
 
     if cached and cached[0] > time.time():
+        if isinstance(cached[1], ClientError):
+            raise cached[1]
         return dict(cached[1])
 
+    try:
+        metadata = _load_client_metadata(client_id, connection_class)
+    except ClientError as error:
+        # Fetching blocks a Plone thread; a failing document is not asked again at once.
+        CIMD_CACHE[client_id] = (time.time() + CIMD_FAILURE_CACHE_SECONDS, error)
+        raise
+
+    CIMD_CACHE[client_id] = (time.time() + CIMD_CACHE_SECONDS, metadata)
+    return dict(metadata)
+
+
+def _load_client_metadata(client_id, connection_class):
     parts = urlsplit(client_id)
 
-    if parts.scheme != 'https' or not parts.path or parts.hostname not in hosts:
-        raise ClientError('invalid_client', 'client ID URL not allowed')
+    if parts.scheme != 'https' or not parts.path:
+        raise ClientError('invalid_client', 'client ID must be an https URL with a path')
 
     try:
         document = json.loads(_download(client_id, connection_class))
@@ -134,14 +177,11 @@ def fetch_client_metadata(client_id, hosts, connection_class=HTTPSConnection):
     if not isinstance(redirect_uris, list) or not redirect_uris:
         raise ClientError('invalid_client', 'client metadata has no redirect_uris')
 
-    client_name = document.get('client_name')
-    metadata = {
+    return {
         'client_id': client_id,
-        'client_name': client_name[:MAX_CLIENT_NAME] if isinstance(client_name, str) else parts.hostname,
+        'client_name': clean_name(document.get('client_name'), parts.hostname),
         'redirect_uris': [uri for uri in redirect_uris if isinstance(uri, str)],
     }
-    CIMD_CACHE[client_id] = (time.time() + CIMD_CACHE_SECONDS, metadata)
-    return dict(metadata)
 
 
 def resolve_client(client_id, store, settings):
@@ -150,9 +190,9 @@ def resolve_client(client_id, store, settings):
         raise ClientError('invalid_client', 'client_id missing')
 
     if client_id.startswith('https://'):
-        return fetch_client_metadata(client_id, settings.client_id_hosts)
+        return fetch_client_metadata(client_id, settings.client_ids)
 
-    client = store.get_client(client_id)
+    client = store.get_client(client_id) if settings.dcr_enabled else None
 
     if client is None:
         raise ClientError('invalid_client', 'unknown client_id')

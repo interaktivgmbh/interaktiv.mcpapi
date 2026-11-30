@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import secrets
+import time
 import unittest
 from http.client import HTTPConnection
 from unittest.mock import patch
@@ -15,6 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import transaction
 from plone.app.testing import TEST_USER_NAME, TEST_USER_PASSWORD
 
+from interaktiv.mcpapi.oauth import store as store_module
 from interaktiv.mcpapi.oauth import views
 from interaktiv.mcpapi.testing import INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
 
@@ -30,6 +32,7 @@ def pkce_pair():
 class OAuthFlowBase(unittest.TestCase):
     layer = INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
     enabled = '1'
+    dcr = '1'
 
     def setUp(self):
         self.base = f'http://{self.layer["host"]}:{self.layer["port"]}/plone'
@@ -37,6 +40,7 @@ class OAuthFlowBase(unittest.TestCase):
             'MCPAPI_OAUTH': self.enabled,
             'MCPAPI_PUBLIC_URL': self.base,
             'MCPAPI_OAUTH_REDIRECT_URIS': CALLBACK,
+            'MCPAPI_OAUTH_DCR': self.dcr,
         }
         patcher = patch.dict(os.environ, environment)
         patcher.start()
@@ -51,6 +55,11 @@ class OAuthFlowBase(unittest.TestCase):
         data = response.read()
         connection.close()
         return response.status, response.headers, data
+
+    def form(self, path, data, query=''):
+        return self.json(
+            'POST', path + query, urlencode(data), {'Content-Type': 'application/x-www-form-urlencoded'}
+        )
 
     def json(self, method, path, body=None, headers=None):
         status, response_headers, data = self.http(method, path, body, headers)
@@ -347,6 +356,21 @@ class TestToken(OAuthFlowBase):
         self.assertEqual(status, 400)
         self.assertEqual(data['error'], 'invalid_grant')
 
+    def test_token__code_replay_ends_the_connection_it_opened(self):
+        # setup
+        client_id = self.register()
+        verifier, challenge = pkce_pair()
+        code = self.code_for(client_id, challenge)
+        form = dict(grant_type='authorization_code', code=code, client_id=client_id, code_verifier=verifier)
+        _status, _headers, tokens = self.token(**form)
+
+        # do it
+        self.token(**form)
+
+        # postcondition
+        status, _headers, _data = self.mcp({'jsonrpc': '2.0', 'method': 'ping', 'id': 1}, tokens['access_token'])
+        self.assertEqual(status, 401)
+
     def test_token__another_client_cannot_redeem_the_code(self):
         # setup
         client_id = self.register()
@@ -392,9 +416,12 @@ class TestToken(OAuthFlowBase):
         status, _headers, renewed = self.token(
             grant_type='refresh_token', refresh_token=tokens['refresh_token'], client_id=tokens['client_id']
         )
-        replay_status, _headers, replay = self.token(
-            grant_type='refresh_token', refresh_token=tokens['refresh_token'], client_id=tokens['client_id']
-        )
+        # a retry within seconds is tolerated, a replay later is not
+        later = int(time.time()) + 60
+        with patch.object(store_module, 'now', lambda: later):
+            replay_status, _headers, replay = self.token(
+                grant_type='refresh_token', refresh_token=tokens['refresh_token'], client_id=tokens['client_id']
+            )
 
         # postcondition
         self.assertEqual(status, 200)
@@ -453,3 +480,159 @@ class TestDisabled(OAuthFlowBase):
         # postcondition
         self.assertEqual(status, 200)
         self.assertEqual([tool['name'] for tool in data['result']['tools']], ['search'])
+
+
+class TestWithoutRegistration(OAuthFlowBase):
+    dcr = ''
+
+    def test_registration_is_off_by_default(self):
+        # do it
+        status, _headers, _data = self.json(
+            'POST', '/@oauth-register', json.dumps({'redirect_uris': [CALLBACK]}), {'Content-Type': 'application/json'}
+        )
+        _status, _headers, metadata = self.json('GET', '/@oauth-authorization-server')
+
+        # postcondition
+        self.assertEqual(status, 404)
+        self.assertNotIn('registration_endpoint', metadata)
+
+
+class TestHardening(OAuthFlowBase):
+    def test_lockout_of_one_login_does_not_lock_another(self):
+        # setup: all requests come from the same address, as behind a proxy
+        client_id = self.register()
+        params = self.authorize_params(client_id, pkce_pair()[1])
+        for _attempt in range(5):
+            self.approve(params, login='someone-else', password='wrong')
+
+        # do it
+        status, _headers, _body = self.approve(params)
+
+        # postcondition
+        self.assertEqual(status, 302)
+
+    def test_successful_login_clears_its_failures(self):
+        # setup
+        client_id = self.register()
+        params = self.authorize_params(client_id, pkce_pair()[1])
+        for _attempt in range(4):
+            self.approve(params, password='wrong')
+        self.approve(params)
+
+        # do it
+        for _attempt in range(4):
+            self.approve(params, password='wrong')
+        status, _headers, _body = self.approve(params)
+
+        # postcondition
+        self.assertEqual(status, 302)
+
+    def test_failed_logins_are_kept_bounded(self):
+        # setup
+        client_id = self.register()
+        params = self.authorize_params(client_id, pkce_pair()[1])
+
+        # do it
+        with patch.object(views, 'LOGIN_MAX_TRACKED', 10):
+            for number in range(30):
+                self.approve(params, login=f'guess-{number}-' + 'x' * 5000, password='wrong')
+
+        # postcondition
+        self.assertLessEqual(len(views.LOGIN_FAILURES), 10)
+        self.assertTrue(all(len(key) < 200 for key in views.LOGIN_FAILURES))
+
+    def test_list_fields_are_refused_not_a_server_error(self):
+        # setup
+        client_id = self.register()
+        params = self.authorize_params(client_id, pkce_pair()[1])
+        params['redirect_uri:list'] = params.pop('redirect_uri')
+
+        # do it
+        status, _headers, _body = self.http('GET', '/@oauth-authorize?' + urlencode(params))
+
+        # postcondition
+        self.assertEqual(status, 400)
+
+    def test_consent_page_allows_only_the_redirect_origin_as_form_target(self):
+        # setup
+        client_id = self.register()
+        params = self.authorize_params(client_id, pkce_pair()[1])
+
+        # do it
+        _status, headers, _body = self.http('GET', '/@oauth-authorize?' + urlencode(params))
+
+        # postcondition
+        self.assertIn("form-action 'self' https://claude.ai;", headers['Content-Security-Policy'])
+
+    def test_token_parameters_in_the_query_string_are_refused(self):
+        # do it
+        status, _headers, data = self.form(
+            '/@oauth-token', {'client_id': 'x'}, query='?grant_type=refresh_token&refresh_token=pmcp_x'
+        )
+
+        # postcondition
+        self.assertEqual(status, 400)
+        self.assertEqual(data['error'], 'invalid_request')
+
+    def test_token_request_works_without_redirect_uri(self):
+        # setup
+        client_id = self.register()
+        verifier, challenge = pkce_pair()
+        _status, headers, _body = self.approve(self.authorize_params(client_id, challenge))
+        code = parse_qs(urlsplit(headers['Location']).query)['code'][0]
+
+        # do it
+        status, _headers, data = self.token(
+            grant_type='authorization_code', code=code, client_id=client_id, code_verifier=verifier
+        )
+
+        # postcondition
+        self.assertEqual(status, 200, data)
+
+    def test_pkce_verifier_must_use_the_rfc_characters(self):
+        # setup
+        verifier = 'a' * 42 + '!'
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+
+        # do it, postcondition
+        self.assertFalse(views.pkce_matches(verifier, challenge))
+        self.assertTrue(views.pkce_matches('a' * 43, base64.urlsafe_b64encode(
+            hashlib.sha256(b'a' * 43).digest()).rstrip(b'=').decode()))
+
+
+class TestMcpOnContent(OAuthFlowBase):
+    def setUp(self):
+        super().setUp()
+        from plone import api
+        from plone.app.testing import SITE_OWNER_NAME, login, logout
+        login(self.layer['app'], SITE_OWNER_NAME)
+        if 'page' not in self.layer['portal']:
+            api.content.create(container=self.layer['portal'], type='Document', id='page', title='Page')
+        logout()
+        transaction.commit()
+
+    def test_anonymous_request_on_content_writes_nothing(self):
+        # do it
+        status, _headers, _data = self.json(
+            'POST', '/page/@mcp', json.dumps({'jsonrpc': '2.0', 'method': 'ping', 'id': 1}),
+            {'Content-Type': 'application/json', 'Authorization': 'Bearer pmcp_unknown'},
+        )
+
+        # postcondition
+        from zope.annotation.interfaces import IAnnotations
+        transaction.begin()
+        self.assertEqual(status, 401)
+        self.assertNotIn('interaktiv.mcpapi.oauth', IAnnotations(self.layer['portal']['page']))
+
+    def test_token_works_on_content_too(self):
+        # setup
+        tokens = self.connect()
+
+        # do it
+        status, _headers, data = self.json(
+            'POST', '/page/@mcp', json.dumps({'jsonrpc': '2.0', 'method': 'ping', 'id': 1}),
+            {'Content-Type': 'application/json', 'Authorization': f"Bearer {tokens['access_token']}"},
+        )
+
+        # postcondition
+        self.assertEqual(status, 200, data)

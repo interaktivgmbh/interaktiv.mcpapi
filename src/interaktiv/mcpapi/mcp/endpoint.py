@@ -1,4 +1,5 @@
 import json
+import transaction
 from interaktiv.mcpapi import logger
 from interaktiv.mcpapi.interfaces import IMCPTool
 from interaktiv.mcpapi.oauth import SCOPE, TOKEN_PREFIX
@@ -8,6 +9,7 @@ from interaktiv.mcpapi.oauth.store import OAuthStore
 from AccessControl import getSecurityManager, Unauthorized
 from AccessControl.SecurityManagement import newSecurityManager
 from Products.Five import BrowserView
+from plone import api
 from plone.protect.interfaces import IDisableCSRFProtection
 from urllib.parse import urlsplit
 from zope.component import getAdapters, queryMultiAdapter
@@ -230,7 +232,7 @@ class MCPEndpoint(BrowserView):
         if not origin:
             return True
 
-        settings = get_settings(self.context)
+        settings = get_settings(api.portal.get())
         own = {canonical_url(self._origin(url)) for url in (settings.api_url, settings.issuer)}
         return canonical_url(origin) in own
 
@@ -244,13 +246,14 @@ class MCPEndpoint(BrowserView):
         With OAuth on, only tokens issued by this site for this endpoint
         count. Without, credentials must come in the Authorization header:
         a login cookie alone could be sent by any page the user visits."""
-        settings = get_settings(self.context)
+        portal = api.portal.get()
+        settings = get_settings(portal)
         # Zope moves the Authorization header out of the environment into _auth.
         header = self.request._auth or ''
-        user = getSecurityManager().getUser()
-        anonymous = user is None or user.getUserName() == 'Anonymous User'
 
         if not settings.enabled:
+            user = getSecurityManager().getUser()
+            anonymous = user is None or user.getUserName() == 'Anonymous User'
             if header and anonymous:
                 return self._http_error(401, -32001, 'Invalid credentials')
             if not header and not anonymous:
@@ -263,22 +266,26 @@ class MCPEndpoint(BrowserView):
         if not token:
             return self._http_error(401, -32001, 'Authentication required', challenge)
 
-        record = OAuthStore(self.context).validate_access(token) if token.startswith(TOKEN_PREFIX) else None
+        # The store always lives on the portal, also when @mcp is called on content.
+        record = OAuthStore(portal).validate_access(token) if token.startswith(TOKEN_PREFIX) else None
 
         if record is None or canonical_url(record['resource']) != canonical_url(settings.resource):
             return self._http_error(401, -32001, 'Invalid token', f'{challenge}, error="invalid_token"')
 
-        user = self._find_user(record['user_id'])
+        root = portal.getPhysicalRoot()
+        user_folder = portal.acl_users if record['user_source'] == 'portal' else root.acl_users
+        user = user_folder.getUserById(record['user_id'])
 
         if user is None:
             return self._http_error(401, -32001, 'Invalid token', f'{challenge}, error="invalid_token"')
 
-        newSecurityManager(self.request, user)
-        return None
+        if not hasattr(user, 'aq_parent'):
+            user = user.__of__(user_folder)
 
-    def _find_user(self, user_id):
-        for user_folder in (self.context.acl_users, self.context.getPhysicalRoot().acl_users):
-            user = user_folder.getUserById(user_id)
-            if user is not None:
-                return user if hasattr(user, 'aq_parent') else user.__of__(user_folder)
+        newSecurityManager(self.request, user)
+        # Zope recorded the anonymous user while publishing; history and undo
+        # should name the person.
+        self.request['AUTHENTICATED_USER'] = user
+        owner = portal if record['user_source'] == 'portal' else root
+        transaction.get().setUser(user.getId(), '/'.join(owner.getPhysicalPath()) or '/')
         return None

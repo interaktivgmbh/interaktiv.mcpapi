@@ -1,5 +1,8 @@
 import json
+import os
 import unittest
+
+import transaction
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
@@ -12,6 +15,7 @@ from interaktiv.mcpapi.testing import INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
 from plone import api
 from plone.app.testing import TEST_USER_ID, setRoles
 from unittest.mock import patch
+from interaktiv.mcpapi.oauth.store import OAuthStore
 from interaktiv.mcpapi.tools.search import SearchTool
 
 
@@ -520,3 +524,49 @@ class TestMCPEndpointHttp(unittest.TestCase):
 
         # postcondition
         self.assertEqual(data['error']['code'], -32600)
+
+
+class TestMCPEndpointOAuthUser(unittest.TestCase):
+    """Who the endpoint acts as with an OAuth token."""
+
+    layer = INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
+
+    def setUp(self):
+        self.portal = self.layer['portal']
+        self.request = self.layer['request']
+        self.request['REQUEST_METHOD'] = 'POST'
+        self.request.environ['REQUEST_METHOD'] = 'POST'
+        self.request.environ['CONTENT_TYPE'] = 'application/json'
+        self.request['BODY'] = json.dumps({'jsonrpc': '2.0', 'method': 'ping', 'id': 1})
+        patcher = patch.dict(os.environ, {'MCPAPI_OAUTH': '1', 'MCPAPI_PUBLIC_URL': self.portal.absolute_url()})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.store = OAuthStore(self.portal)
+
+    def call_with(self, user_id, user_source):
+        tokens = self.store.issue_tokens(
+            client_id='client', user_id=user_id, user_source=user_source, scope='mcp',
+            resource=f'{self.portal.absolute_url()}/@mcp',
+        )
+        self.request._auth = f"Bearer {tokens['access_token']}"
+        view = api.content.get_view(name='@mcp', context=self.portal, request=self.request)
+        with _anonymous():
+            view()
+        return self.request.response.getStatus()
+
+    def test_token_user_becomes_the_authenticated_user_for_history(self):
+        # do it
+        with _anonymous():
+            status = self.call_with(TEST_USER_ID, 'portal')
+
+        # postcondition
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request['AUTHENTICATED_USER'].getId(), TEST_USER_ID)
+        self.assertIn(TEST_USER_ID, transaction.get().user)
+
+    def test_token_user_is_looked_up_only_where_it_came_from(self):
+        # do it: the test user lives in the portal, not in the Zope root
+        status = self.call_with(TEST_USER_ID, 'root')
+
+        # postcondition
+        self.assertEqual(status, 401)

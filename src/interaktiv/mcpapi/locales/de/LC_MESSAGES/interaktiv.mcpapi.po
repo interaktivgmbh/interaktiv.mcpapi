@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
-"POT-Creation-Date: 2026-11-30 15:39+0000\n"
+"POT-Creation-Date: 2026-11-30 16:46+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI +ZONE\n"
 "Last-Translator: Jan Mevissen <mevissen@interaktiv.de>\n"
 "Language-Team: Interaktiv Developers <entwickler@interaktiv.de>\n"
@@ -118,6 +118,11 @@ msgstr "Zuletzt erneuert"
 #: ../controlpanels/templates/settings.pt:93
 msgid "trans_label_controlpanel_mcp_api_revoke"
 msgstr "Widerrufen"
+
+#. Default: "Connection revoked."
+#: ../controlpanels/settings.py:24
+msgid "trans_label_controlpanel_mcp_api_revoked"
+msgstr "Verbindung widerrufen."
 
 #. Default: "MCP API Settings"
 #: ../controlpanels/templates/settings.pt:9

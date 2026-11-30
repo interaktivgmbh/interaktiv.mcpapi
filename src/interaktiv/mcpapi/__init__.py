@@ -1,5 +1,9 @@
 import logging
 
+from zope.i18nmessageid import MessageFactory
+
+_ = MessageFactory('interaktiv.mcpapi')
+
 logger = logging.getLogger('interaktiv.mcpapi')
 
 

@@ -12,8 +12,10 @@ MCPAPI_OAUTH_ISSUER          Issuer, e.g. https://example.org (default: the
 MCPAPI_OAUTH_REDIRECT_URIS   Allowed redirect URIs, separated by spaces or
                              commas (default: Claude's callback). An http
                              loopback URI without port allows any port.
-MCPAPI_OAUTH_CLIENT_ID_HOSTS Hosts whose client ID metadata documents are
-                             accepted (default: claude.ai).
+MCPAPI_OAUTH_CLIENT_IDS      Client ID metadata documents that are accepted,
+                             exact URLs (default: Claude's two published ones).
+MCPAPI_OAUTH_DCR             "1" also allows dynamic client registration
+                             (default off: Claude uses its published identity).
 """
 
 import os
@@ -22,6 +24,10 @@ from typing import NamedTuple, Tuple
 from urllib.parse import urlsplit
 
 CLAUDE_CALLBACK = 'https://claude.ai/api/mcp/auth_callback'
+CLAUDE_CLIENT_IDS = (
+    'https://claude.ai/oauth/mcp-oauth-client-metadata',
+    'https://claude.ai/oauth/claude-code-client-metadata',
+)
 
 
 class Settings(NamedTuple):
@@ -29,7 +35,8 @@ class Settings(NamedTuple):
     api_url: str
     issuer: str
     redirect_uris: Tuple[str, ...]
-    client_id_hosts: Tuple[str, ...]
+    client_ids: Tuple[str, ...]
+    dcr_enabled: bool
 
     @property
     def resource(self):
@@ -50,15 +57,20 @@ def _origin(url):
     return f'{parts.scheme}://{parts.netloc}'
 
 
+def _flag(name):
+    return os.environ.get(name, '').lower() in ('1', 'true', 'yes', 'on')
+
+
 def get_settings(portal):
     api_url = (os.environ.get('MCPAPI_PUBLIC_URL') or portal.absolute_url()).rstrip('/')
 
     return Settings(
-        enabled=os.environ.get('MCPAPI_OAUTH', '').lower() in ('1', 'true', 'yes', 'on'),
+        enabled=_flag('MCPAPI_OAUTH'),
         api_url=api_url,
         issuer=(os.environ.get('MCPAPI_OAUTH_ISSUER') or _origin(api_url)).rstrip('/'),
         redirect_uris=_list(os.environ.get('MCPAPI_OAUTH_REDIRECT_URIS'), (CLAUDE_CALLBACK,)),
-        client_id_hosts=_list(os.environ.get('MCPAPI_OAUTH_CLIENT_ID_HOSTS'), ('claude.ai',)),
+        client_ids=_list(os.environ.get('MCPAPI_OAUTH_CLIENT_IDS'), CLAUDE_CLIENT_IDS),
+        dcr_enabled=_flag('MCPAPI_OAUTH_DCR'),
     )
 
 

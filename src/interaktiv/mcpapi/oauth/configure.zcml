@@ -44,4 +44,9 @@
       layer="interaktiv.mcpapi.interfaces.IInteraktivMcpapiLayer"
       />
 
+  <subscriber
+      for="Products.PluggableAuthService.interfaces.events.IPrincipalDeletedEvent"
+      handler=".subscribers.principal_deleted"
+      />
+
 </configure>

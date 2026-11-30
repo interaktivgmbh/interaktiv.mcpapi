@@ -112,7 +112,8 @@ for existing installations, except that credentials must come in the `Authorizat
 | `MCPAPI_PUBLIC_URL` | public URL under which `@mcp` and the OAuth views are reached, e.g. `https://example.org/++api++` | portal URL |
 | `MCPAPI_OAUTH_ISSUER` | issuer, e.g. `https://example.org` | origin of `MCPAPI_PUBLIC_URL` |
 | `MCPAPI_OAUTH_REDIRECT_URIS` | allowed redirect URIs, space or comma separated; an http loopback URI without port allows any port | `https://claude.ai/api/mcp/auth_callback` |
-| `MCPAPI_OAUTH_CLIENT_ID_HOSTS` | hosts whose client ID metadata documents are accepted | `claude.ai` |
+| `MCPAPI_OAUTH_CLIENT_IDS` | client ID metadata documents that are accepted, exact URLs | Claude's two: `https://claude.ai/oauth/mcp-oauth-client-metadata`, `https://claude.ai/oauth/claude-code-client-metadata` |
+| `MCPAPI_OAUTH_DCR` | `1` also allows dynamic client registration | off |
 
 Views on the site root (reached through `MCPAPI_PUBLIC_URL`):
 
@@ -120,7 +121,7 @@ Views on the site root (reached through `MCPAPI_PUBLIC_URL`):
 |------|---------|
 | `@oauth-protected-resource` | protected resource metadata (RFC 9728); `@mcp` points to it in its 401 answer |
 | `@oauth-authorization-server` | authorization server metadata (RFC 8414) |
-| `@oauth-register` | dynamic client registration (RFC 7591), public clients only |
+| `@oauth-register` | dynamic client registration (RFC 7591), public clients only; only with `MCPAPI_OAUTH_DCR=1` |
 | `@oauth-authorize` | login and consent page, PKCE with S256 required |
 | `@oauth-token` | authorization code and refresh token grants |
 
@@ -136,16 +137,26 @@ location = /.well-known/oauth-authorization-server {
 
 How it is secured:
 
-- Clients identify themselves with a client ID metadata document (only from
-  `MCPAPI_OAUTH_CLIENT_ID_HOSTS`, over https, no redirects, at most 16 KB) or register
-  dynamically; either way they may only redirect to `MCPAPI_OAUTH_REDIRECT_URIS`.
-- The login page names the client and where it sends the user back, cannot be framed, and locks
-  a login or address for 15 minutes after 5 failed attempts.
-- Codes live 60 seconds and work once. Access tokens live one hour and are bound to `@mcp`
-  (RFC 8707 `resource`); refresh tokens live 30 days and rotate, and a reused refresh token
+- Clients identify themselves with a client ID metadata document (only those in
+  `MCPAPI_OAUTH_CLIENT_IDS`, over https, no redirects, at most 16 KB, failures remembered for a
+  minute) or, if turned on, register dynamically; either way they may only redirect to
+  `MCPAPI_OAUTH_REDIRECT_URIS`. Redirect URIs with a backslash, `%`, `@`, `#` or whitespace are
+  refused, because browsers and Python parse such URLs differently.
+- The login page names the client and where it sends the user back and cannot be framed. After
+  5 failed attempts it locks that login from that address for 15 minutes. Behind a proxy all
+  requests share one address unless Zope trusts the proxy (`trusted-proxy` in `zope.conf`), so
+  the lock is then per login. Plone's own `@login` is not throttled by this add-on.
+- Codes live 60 seconds and work once; a second use revokes what the first one gave. Access
+  tokens live one hour and are bound to `@mcp` (RFC 8707 `resource`); refresh tokens live 30 days
+  and rotate. A rotated refresh token used again within 30 seconds counts as a retry, later it
   revokes the whole connection.
-- Codes and tokens are stored only as SHA-256 hashes (annotation `interaktiv.mcpapi.oauth` on
-  the site). The control panel lists the connections and revokes them.
+- Codes and tokens are stored only as SHA-256 hashes (annotation `interaktiv.mcpapi.oauth` on the
+  portal, created on the first write). A token remembers whether its user came from the site or
+  the Zope root and is only resolved there. The control panel lists the connections and revokes
+  them; deleting a user revokes theirs.
+- The token user becomes the authenticated user of the request, so history and undo name them.
+- `@mcp` must be reachable anonymously (View on the site root): Zope checks that before the
+  endpoint can look at the token. On a private site OAuth does not work.
 
 ## Built-in Tools
 

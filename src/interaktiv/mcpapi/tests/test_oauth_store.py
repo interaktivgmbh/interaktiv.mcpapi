@@ -125,6 +125,7 @@ class TestOAuthStore(unittest.TestCase):
         # setup
         tokens = self.issue()
         renewed = self.store.refresh(tokens['refresh_token'], client_id='client-a')
+        self.clock.time += 31
 
         # do it
         replayed = self.store.refresh(tokens['refresh_token'], client_id='client-a')
@@ -179,3 +180,112 @@ class TestOAuthStore(unittest.TestCase):
         self.assertEqual(len(self.store._data['access']), 1)
         self.assertEqual(len(self.store._data['refresh']), 1)
         self.assertEqual([grant['user_id'] for grant in self.store.grants()], ['later'])
+
+    def test_reading_does_not_create_the_store(self):
+        # setup: a fresh object without the annotation
+        from zope.annotation.interfaces import IAnnotations
+        annotations = IAnnotations(self.portal)
+        annotations.pop(store_module.ANNOTATION_KEY, None)
+
+        # do it
+        OAuthStore(self.portal).validate_access('pmcp_unknown')
+        OAuthStore(self.portal).grants()
+
+        # postcondition
+        self.assertNotIn(store_module.ANNOTATION_KEY, annotations)
+
+    def test_grant_keeps_where_the_user_comes_from(self):
+        # setup
+        tokens = self.store.issue_tokens(
+            client_id='client-a', user_id='admin', user_source='root', scope='mcp', resource=RESOURCE
+        )
+
+        # do it
+        record = self.store.validate_access(tokens['access_token'])
+
+        # postcondition
+        self.assertEqual((record['user_id'], record['user_source']), ('admin', 'root'))
+
+    def test_refresh__ends_the_previous_access_token(self):
+        # setup
+        tokens = self.issue()
+
+        # do it
+        self.store.refresh(tokens['refresh_token'], client_id='client-a')
+
+        # postcondition
+        self.assertIsNone(self.store.validate_access(tokens['access_token']))
+
+    def test_refresh__a_retry_within_seconds_is_not_taken_for_theft(self):
+        # setup: the client sends the same refresh twice, e.g. after a timeout
+        tokens = self.issue()
+        first = self.store.refresh(tokens['refresh_token'], client_id='client-a')
+        self.clock.time += 5
+
+        # do it
+        retry = self.store.refresh(tokens['refresh_token'], client_id='client-a')
+
+        # postcondition
+        self.assertIsNotNone(retry)
+        self.assertEqual(self.store.validate_access(retry['access_token'])['user_id'], 'editor')
+        self.assertIsNotNone(self.store.refresh(first['refresh_token'], client_id='client-a'))
+
+    def test_refresh__reuse_after_the_grace_period_still_revokes(self):
+        # setup
+        tokens = self.issue()
+        renewed = self.store.refresh(tokens['refresh_token'], client_id='client-a')
+        self.clock.time += 31
+
+        # do it
+        replayed = self.store.refresh(tokens['refresh_token'], client_id='client-a')
+
+        # postcondition
+        self.assertIsNone(replayed)
+        self.assertIsNone(self.store.validate_access(renewed['access_token']))
+
+    def test_redeem_code__replay_revokes_the_tokens_it_gave(self):
+        # setup
+        code = self.store.issue_code(
+            client_id='client-a', redirect_uri=CALLBACK, user_id='editor', user_source='portal',
+            code_challenge='challenge', scope='mcp', resource=RESOURCE,
+        )
+        record = self.store.redeem_code(code)
+        tokens = self.store.issue_tokens(
+            client_id='client-a', user_id='editor', user_source='portal', scope='mcp', resource=RESOURCE
+        )
+        self.store.bind_code(code, self.store.validate_access(tokens['access_token'])['grant_id'])
+
+        # do it
+        replay = self.store.redeem_code(code)
+
+        # postcondition
+        self.assertEqual(record['user_source'], 'portal')
+        self.assertIsNone(replay)
+        self.assertIsNone(self.store.validate_access(tokens['access_token']))
+
+    def test_refresh__cleans_up_expired_entries_too(self):
+        # setup: a connection that only ever refreshes
+        tokens = self.issue()
+        for _hour in range(3):
+            self.clock.time += 3600
+            tokens = self.store.refresh(tokens['refresh_token'], client_id='client-a')
+        self.clock.time += 31
+
+        # do it
+        self.store.refresh(tokens['refresh_token'], client_id='client-a')
+
+        # postcondition: one live access token, one live and one rotated refresh token
+        self.assertEqual(len(self.store._data['access']), 1)
+        self.assertLessEqual(len(self.store._data['refresh']), 2)
+
+    def test_revoke_user__ends_all_connections_of_that_user(self):
+        # setup
+        tokens = self.issue(user_id='editor')
+        other = self.issue(user_id='other')
+
+        # do it
+        self.store.revoke_user('editor')
+
+        # postcondition
+        self.assertIsNone(self.store.validate_access(tokens['access_token']))
+        self.assertIsNotNone(self.store.validate_access(other['access_token']))
