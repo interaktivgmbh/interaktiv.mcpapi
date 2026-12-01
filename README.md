@@ -156,7 +156,7 @@ How it is secured:
   retries within 2 minutes before its successor was used (a client retrying after a timeout); a
   retry replaces that successor, which is spent from then on. A connection that refreshes far
   more often than any client needs (1000 spent tokens) ends.
-- A user has at most 5 connections per client; connecting again ends the oldest.
+- A user has at most 20 connections per client (one account may be shared by a team); connecting again ends the oldest.
 - Codes and tokens are stored only as SHA-256 hashes (annotation `interaktiv.mcpapi.oauth` on the
   portal, created on the first write). Only users of the site can connect, not Zope root users
   such as the initial `admin`: their token would be Manager everywhere. The control panel lists
