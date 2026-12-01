@@ -254,6 +254,11 @@ Use Zope permission **titles** (not IDs) for the `permission` attribute:
 | `Add portal content` | `cmf.AddPortalContent` | Create content |
 | `Manage portal` | `cmf.ManagePortal` | Full admin access |
 
+The endpoint checks the permission on the object `@mcp` is called on, usually the site root.
+A tool whose users get their rights further down (e.g. local roles on `/de`) overrides
+`available()` to decide itself; it is then listed and callable when that returns true, and has
+to check the permission on its target object when it runs.
+
 ## Security Considerations
 
 ### Built-in Protections
@@ -292,6 +297,8 @@ let any web page call the endpoint with a user's credentials.
   - wrong credentials get 401 instead of falling back to anonymous,
   - protocol versions 2024-11-05 to 2025-11-25 are negotiated, notifications get 202, `ping` works,
   - a failing tool returns a result with `isError` and its writes are not committed.
+- Tools can override `available()` to be offered where the permission is granted below the
+  site root.
 
 ## Documentation
 

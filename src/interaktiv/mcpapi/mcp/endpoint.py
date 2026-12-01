@@ -119,11 +119,10 @@ class MCPEndpoint(BrowserView):
 
     def _handle_tools_list(self, request_id):
         tools = []
-        sm = getSecurityManager()
 
         available_tools = getAdapters((self.context, self.request), IMCPTool)
         for name, tool in available_tools:
-            if not sm.checkPermission(tool.permission, self.context):
+            if not self._available(tool):
                 continue
 
             tools.append({
@@ -177,8 +176,7 @@ class MCPEndpoint(BrowserView):
             )
 
         # Check permission
-        sm = getSecurityManager()
-        if not sm.checkPermission(tool.permission, self.context):
+        if not self._available(tool):
             return self._json_rpc_error(
                 request_id,
                 code=-32600,
@@ -207,6 +205,14 @@ class MCPEndpoint(BrowserView):
             # Nothing a failed tool wrote may be committed.
             transaction.doom()
             return self._tool_error(request_id, 'Internal error')
+
+    def _available(self, tool):
+        available = getattr(tool, 'available', None)
+
+        if callable(available):
+            return available()
+
+        return getSecurityManager().checkPermission(tool.permission, self.context)
 
     def _tool_error(self, request_id, message):
         return {

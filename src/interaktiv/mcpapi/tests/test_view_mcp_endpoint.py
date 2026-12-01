@@ -620,3 +620,38 @@ class TestMCPEndpointRobustness(unittest.TestCase):
             with self.assertRaises(ConflictError):
                 self.call({'jsonrpc': '2.0', 'method': 'tools/call', 'id': 1,
                            'params': {'name': 'search', 'arguments': {'query': 'x'}}})
+
+
+class TestToolAvailability(unittest.TestCase):
+    layer = INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
+
+    def setUp(self):
+        self.portal = self.layer['portal']
+        self.request = self.layer['request']
+        self.view = api.content.get_view(name='@mcp', context=self.portal, request=self.request)
+
+    def test_a_tool_decides_itself_where_it_is_available(self):
+        # setup: no permission on the site root, but rights further down
+        data = {'params': {'name': 'search', 'arguments': {'query': 'x'}}}
+
+        # do it
+        with patch.object(SearchTool, 'permission', 'cmf.ManagePortal'):
+            with patch.object(SearchTool, 'available', lambda tool: True, create=True):
+                with api.env.adopt_roles(['Member']):
+                    listed = self.view._handle_tools_list(request_id=1)['result']['tools']
+                    called = self.view._handle_tools_call(data=data, request_id=2)
+
+        # postcondition
+        self.assertEqual([tool['name'] for tool in listed], ['search'])
+        self.assertIn('result', called)
+
+    def test_available_defaults_to_the_permission_on_the_context(self):
+        # setup
+        tool = SearchTool(self.portal, self.request)
+
+        # do it, postcondition
+        with patch.object(SearchTool, 'permission', 'cmf.ManagePortal'):
+            with api.env.adopt_roles(['Member']):
+                self.assertFalse(tool.available())
+            with api.env.adopt_roles(['Manager']):
+                self.assertTrue(tool.available())
