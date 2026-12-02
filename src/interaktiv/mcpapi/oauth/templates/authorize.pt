@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml"
+      xmlns:tal="http://xml.zope.org/namespaces/tal"
+      xmlns:i18n="http://xml.zope.org/namespaces/i18n"
+      i18n:domain="interaktiv.mcpapi"
+      tal:define="client view/client;
+                  site view/site_title"
+      tal:attributes="lang context/@@plone_portal_state/language">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title i18n:translate="trans_label_oauth_authorize_title">Allow access</title>
+  <style>
+    :root { color-scheme: light dark; --text: #1a1a1a; --muted: #4a4a4a; --line: #8a8a8a; --surface: #ffffff; --page: #f2f1ee; --accent: #1f4fd1; --danger: #a4161a; }
+    @media (prefers-color-scheme: dark) {
+      :root { --text: #f2f2f2; --muted: #c8c8c8; --line: #9a9a9a; --surface: #1e1e1e; --page: #121212; --accent: #8fb0ff; --danger: #ff8a8a; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 2rem 1rem; background: var(--page); color: var(--text); font: 1rem/1.5 system-ui, sans-serif; }
+    main { max-width: 30rem; margin: 0 auto; padding: 2rem; background: var(--surface); border: 1px solid var(--line); }
+    h1 { margin-top: 0; font-size: 1.5rem; line-height: 1.25; }
+    p { margin: 0 0 1rem; }
+    .note { color: var(--muted); }
+    .alert { padding: .75rem 1rem; border-left: 4px solid var(--danger); color: var(--danger); font-weight: 600; }
+    label { display: block; margin: 1rem 0 .25rem; font-weight: 600; }
+    input { width: 100%; padding: .625rem .75rem; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); }
+    .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
+    button { min-height: 2.75rem; padding: .625rem 1.25rem; font: inherit; font-weight: 600; cursor: pointer; border: 2px solid var(--accent); }
+    .allow { background: var(--accent); color: var(--surface); }
+    .deny { background: transparent; color: var(--accent); }
+    input:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  </style>
+</head>
+<body>
+<main>
+
+  <tal:failed condition="view/error_message">
+    <h1 i18n:translate="trans_label_oauth_authorize_impossible">Connection not possible</h1>
+    <p role="alert" class="alert" tal:content="view/error_message">reason</p>
+  </tal:failed>
+
+  <tal:form condition="not:view/error_message">
+    <h1 i18n:translate="trans_label_oauth_authorize_heading">
+      Allow <tal:name i18n:name="client" tal:content="client/client_name">Claude</tal:name> to access
+      <tal:site i18n:name="site" tal:content="site">the site</tal:site>?
+    </h1>
+
+    <p i18n:translate="trans_description_oauth_authorize_intro">
+      <strong i18n:name="client" tal:content="client/client_name">Claude</strong> will act with your
+      account and may do everything you may do here: read, create and change pages.
+      Afterwards you are sent back to
+      <strong i18n:name="host" tal:content="view/redirect_host">claude.ai</strong>.
+    </p>
+    <p class="note" i18n:translate="trans_description_oauth_authorize_revoke">
+      Only allow this if you started the connection yourself. An administrator can revoke the access at any time.
+    </p>
+
+    <p role="alert" class="alert" tal:condition="python:view.error == 'failed'"
+       i18n:translate="trans_label_oauth_authorize_failed">Login failed. Please check user name and password.</p>
+    <p role="alert" class="alert" tal:condition="python:view.error == 'locked'"
+       i18n:translate="trans_label_oauth_authorize_locked">Too many failed attempts. Please try again in 15 minutes.</p>
+
+    <form method="post" tal:attributes="action view/action_url">
+      <input tal:repeat="param view/hidden_params" type="hidden"
+             tal:attributes="name python:param[0]; value python:param[1]" />
+
+      <label for="oauth-login" i18n:translate="trans_label_oauth_authorize_login">User name</label>
+      <input id="oauth-login" name="login" type="text" autocomplete="username" required="required"
+             autofocus="autofocus" tal:attributes="value request/form/login|nothing" />
+
+      <label for="oauth-password" i18n:translate="trans_label_oauth_authorize_password">Password</label>
+      <input id="oauth-password" name="password" type="password" autocomplete="current-password" required="required" />
+
+      <div class="actions">
+        <button type="submit" class="allow" name="action" value="allow"
+                i18n:translate="trans_label_oauth_authorize_allow">Allow access</button>
+        <button type="submit" class="deny" name="action" value="deny" formnovalidate="formnovalidate"
+                i18n:translate="trans_label_oauth_authorize_deny">Deny</button>
+      </div>
+    </form>
+  </tal:form>
+
+</main>
+</body>
+</html>

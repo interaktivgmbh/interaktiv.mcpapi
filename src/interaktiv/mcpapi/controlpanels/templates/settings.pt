@@ -58,6 +58,47 @@
         </table>
     </tal:tools>
 
+    <h3 i18n:translate="trans_label_controlpanel_mcp_api_connections">Connected clients (OAuth)</h3>
+
+    <p tal:condition="not:view/oauth_enabled" i18n:translate="trans_description_controlpanel_mcp_api_oauth_off">
+        OAuth is off (environment variable MCPAPI_OAUTH): the endpoint accepts the credentials Plone knows.
+    </p>
+
+    <tal:connections condition="view/oauth_enabled" define="connections view/get_connections">
+        <p tal:condition="not:connections" i18n:translate="trans_label_controlpanel_mcp_api_no_connections">No client is connected.</p>
+
+        <table class="table" tal:condition="connections">
+            <thead>
+                <tr>
+                    <th i18n:translate="trans_label_controlpanel_mcp_api_user">User</th>
+                    <th i18n:translate="trans_label_controlpanel_mcp_api_client">Client</th>
+                    <th i18n:translate="trans_label_controlpanel_mcp_api_connected">Connected</th>
+                    <th i18n:translate="trans_label_controlpanel_mcp_api_refreshed">Last renewed</th>
+                    <th><span class="visually-hidden" i18n:translate="trans_label_controlpanel_mcp_api_action">Action</span></th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr tal:repeat="connection connections">
+                    <td>
+                        <span tal:replace="python:connection['user_name'] or connection['user']">user</span>
+                        <code tal:condition="connection/user_name" tal:content="connection/user">id</code>
+                    </td>
+                    <td tal:content="connection/client">client</td>
+                    <td tal:content="connection/created">date</td>
+                    <td tal:content="connection/refreshed">date</td>
+                    <td>
+                        <form method="post" tal:attributes="action request/URL">
+                            <input type="hidden" name="_authenticator" tal:attributes="value context/@@authenticator/token" />
+                            <input type="hidden" name="grant_id" tal:attributes="value connection/grant_id" />
+                            <button type="submit" class="btn btn-danger btn-sm" name="form.revoke" value="1"
+                                    i18n:translate="trans_label_controlpanel_mcp_api_revoke">Revoke</button>
+                        </form>
+                    </td>
+                </tr>
+            </tbody>
+        </table>
+    </tal:connections>
+
 </metal:block>
 
 </html>
