@@ -306,6 +306,7 @@ See the `docs/` folder for additional documentation:
 
 - [vision.md](docs/vision.md) - Future vision for MCP on websites
 - [current-state.md](docs/current-state.md) - Current MCP ecosystem status
+- [oauth.md](docs/oauth.md) - How the OAuth server works, why it is built this way, how it was tested
 
 ## Links
 
