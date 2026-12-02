@@ -156,12 +156,12 @@ they answer 404.
 
 ### Automated tests
 
-142 tests, all passing (`zope-testrunner`, Plone 6.2.3):
+147 tests, all passing (`zope-testrunner`, Plone 6.2.3):
 
 | File | Tests | Covers |
 |---|---|---|
 | `test_oauth_flow.py` | 42 | The whole flow over HTTP: discovery, consent page, lockout, token endpoint, refresh, `@mcp` with token, OAuth off |
-| `test_view_mcp_endpoint.py` | 32 | `@mcp`: methods, content type, origin, cookies, protocol versions, token user in history, failing tools |
+| `test_view_mcp_endpoint.py` | 37 | `@mcp`: methods, content type, origin, cookies, protocol versions, token user in history, failing tools |
 | `test_oauth_store.py` | 30 | Codes, tokens, rotation, theft detection, retries, revocation, purging, hashes only |
 | `test_oauth_clients.py` | 21 | Client ID metadata documents (against a local stand-in server), registration, redirect URIs |
 | `test_controlpanel_connections.py` | 5 | Connections list, revoke with CSRF token, deleted users |

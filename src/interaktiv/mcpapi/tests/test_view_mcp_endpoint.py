@@ -14,9 +14,14 @@ from interaktiv.mcpapi.testing import INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
 
 from plone import api
 from plone.app.testing import TEST_USER_ID, setRoles
+from plone.base.utils import get_installer
+from plone.testing.zope import Browser
 from unittest.mock import patch
 from interaktiv.mcpapi.oauth.store import OAuthStore
 from interaktiv.mcpapi.tools.search import SearchTool
+from zope.component import queryMultiAdapter
+from zope.interface import alsoProvides
+from zope.publisher.browser import TestRequest
 
 
 class TestMCPEndpointView(unittest.TestCase):
@@ -31,12 +36,21 @@ class TestMCPEndpointView(unittest.TestCase):
         self.request.environ['REQUEST_METHOD'] = 'POST'
         self.request.environ['CONTENT_TYPE'] = 'application/json'
         self.request._auth = 'Basic dGVzdC11c2VyOnNlY3JldA=='
+        # the browser layer is set during traversal, which these tests skip
+        alsoProvides(self.request, IInteraktivMcpapiLayer)
 
         self.view = api.content.get_view(
             name='@mcp',
             context=self.portal,
             request=self.request,
         )
+
+    def test_view_needs_browserlayer(self):
+        # do it
+        view = queryMultiAdapter((self.portal, TestRequest()), name='@mcp')
+
+        # postcondition
+        self.assertIsNone(view)
 
     def test__handle_initialize(self):
         # do it
@@ -83,6 +97,27 @@ class TestMCPEndpointView(unittest.TestCase):
 
         self.assertEqual(len(tools), 1)
         self.assertEqual(tools[0]['name'], 'search')
+
+    def test__handle_tools_list__permission_id(self):
+        # do it
+        # the site is private in the test fixture, Reader has the permission View
+        with patch.object(SearchTool, 'permission', 'zope2.View'):
+            with api.env.adopt_roles(['Reader']):
+                result = self.view._handle_tools_list(request_id='some_request_id')
+
+        # postcondition
+        tools = result['result']['tools']
+        self.assertEqual(len(tools), 1)
+        self.assertEqual(tools[0]['name'], 'search')
+
+    def test__handle_tools_list__permission_title(self):
+        # do it
+        with patch.object(SearchTool, 'permission', 'Manage portal'):
+            with api.env.adopt_roles(['Reader']):
+                result = self.view._handle_tools_list(request_id='some_request_id')
+
+        # postcondition
+        self.assertEqual(result['result']['tools'], [])
 
     def test__handle_tools_call__no_tool_name(self):
         # setup
@@ -655,3 +690,43 @@ class TestToolAvailability(unittest.TestCase):
                 self.assertFalse(tool.available())
             with api.env.adopt_roles(['Manager']):
                 self.assertTrue(tool.available())
+
+
+class TestMCPEndpointOverHttp(unittest.TestCase):
+    layer = INTERAKTIV_MCPAPI_FUNCTIONAL_TESTING
+
+    def setUp(self):
+        self.app = self.layer['app']
+        self.portal = self.layer['portal']
+        self.request = self.layer['request']
+
+        self.browser = Browser(self.app)
+        self.browser.raiseHttpErrors = False
+
+    def _post_initialize(self):
+        body = json.dumps({
+            'jsonrpc': '2.0',
+            'method': 'initialize',
+            'id': 'some_request_id'
+        })
+        self.browser.post(f'{self.portal.absolute_url()}/@mcp', body, 'application/json')
+
+    def test_installed(self):
+        # do it
+        self._post_initialize()
+
+        # postcondition
+        self.assertEqual(self.browser.headers['status'], '200 OK')
+        data = json.loads(self.browser.contents)
+        self.assertEqual(data['result']['serverInfo']['name'], 'plone-mcp')
+
+    def test_uninstalled(self):
+        # setup
+        get_installer(self.portal, self.request).uninstall_product('interaktiv.mcpapi')
+        transaction.commit()
+
+        # do it
+        self._post_initialize()
+
+        # postcondition
+        self.assertEqual(self.browser.headers['status'], '404 Not Found')

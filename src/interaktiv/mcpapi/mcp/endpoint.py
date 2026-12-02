@@ -5,6 +5,7 @@ from interaktiv.mcpapi.interfaces import IMCPTool
 from interaktiv.mcpapi.oauth import SCOPE, TOKEN_PREFIX
 from interaktiv.mcpapi.oauth.config import canonical_url, get_settings
 from interaktiv.mcpapi.oauth.store import OAuthStore
+from interaktiv.mcpapi.tools.base import has_permission
 
 from AccessControl import getSecurityManager, Unauthorized
 from AccessControl.SecurityManagement import newSecurityManager
@@ -212,7 +213,7 @@ class MCPEndpoint(BrowserView):
         if callable(available):
             return available()
 
-        return getSecurityManager().checkPermission(tool.permission, self.context)
+        return has_permission(tool.permission, self.context)
 
     def _tool_error(self, request_id, message):
         return {
