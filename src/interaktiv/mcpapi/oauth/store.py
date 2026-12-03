@@ -230,6 +230,19 @@ class OAuthStore:
         for key in grant.get('spent', ()):
             self._data.get('rotated', {}).pop(key, None)
 
+    def grant_for_token(self, token):
+        # Also for an expired access token: a client logging out may hold nothing newer.
+        key = digest(token)
+
+        for name in ('access', 'refresh'):
+            record = self._tree(name).get(key)
+
+            if record is not None:
+                grant = self._tree('grants').get(record['grant_id'])
+                return dict(grant) if grant is not None else None
+
+        return None
+
     def revoke_user(self, user_id):
         for grant in self.grants():
             if grant['user_id'] == user_id:

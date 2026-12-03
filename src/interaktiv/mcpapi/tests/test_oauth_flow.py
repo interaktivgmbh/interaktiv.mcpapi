@@ -163,6 +163,8 @@ class TestDiscovery(OAuthFlowBase):
         self.assertEqual(data['authorization_endpoint'], f'{self.base}/@oauth-authorize')
         self.assertEqual(data['token_endpoint'], f'{self.base}/@oauth-token')
         self.assertEqual(data['registration_endpoint'], f'{self.base}/@oauth-register')
+        self.assertEqual(data['revocation_endpoint'], f'{self.base}/@oauth-revoke')
+        self.assertEqual(data['revocation_endpoint_auth_methods_supported'], ['none'])
         self.assertEqual(data['code_challenge_methods_supported'], ['S256'])
         self.assertEqual(data['token_endpoint_auth_methods_supported'], ['none'])
         self.assertTrue(data['client_id_metadata_document_supported'])
@@ -425,6 +427,116 @@ class TestToken(OAuthFlowBase):
         self.assertEqual(replay['error'], 'invalid_grant')
 
 
+class TestRevoke(OAuthFlowBase):
+    def revoke(self, query='', **form):
+        return self.form('/@oauth-revoke', form, query)
+
+    def tools_list(self, tokens):
+        return self.mcp({'jsonrpc': '2.0', 'method': 'tools/list', 'id': 1}, tokens['access_token'])[0]
+
+    def refresh(self, tokens):
+        return self.token(
+            grant_type='refresh_token', refresh_token=tokens['refresh_token'], client_id=tokens['client_id']
+        )[0]
+
+    def test_revoke__refresh_token_ends_the_connection(self):
+        # setup
+        tokens = self.connect()
+
+        # do it
+        status, headers, _data = self.revoke(
+            token=tokens['refresh_token'], token_type_hint='refresh_token', client_id=tokens['client_id']
+        )
+
+        # postcondition
+        self.assertEqual(status, 200)
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        self.assertEqual(self.tools_list(tokens), 401)
+        self.assertEqual(self.refresh(tokens), 400)
+
+    def test_revoke__access_token_ends_the_connection_too(self):
+        # setup
+        tokens = self.connect()
+
+        # do it
+        status, _headers, _data = self.revoke(token=tokens['access_token'], client_id=tokens['client_id'])
+
+        # postcondition
+        self.assertEqual(status, 200)
+        self.assertEqual(self.tools_list(tokens), 401)
+        self.assertEqual(self.refresh(tokens), 400)
+
+    def test_revoke__works_without_client_id(self):
+        # The token itself is the secret; a public client has nothing else to show.
+        tokens = self.connect()
+
+        # do it
+        status, _headers, _data = self.revoke(token=tokens['refresh_token'])
+
+        # postcondition
+        self.assertEqual(status, 200)
+        self.assertEqual(self.tools_list(tokens), 401)
+
+    def test_revoke__other_connections_stay(self):
+        # setup
+        first = self.connect()
+        second = self.connect()
+
+        # do it
+        self.revoke(token=first['refresh_token'], client_id=first['client_id'])
+
+        # postcondition
+        self.assertEqual(self.tools_list(first), 401)
+        self.assertEqual(self.tools_list(second), 200)
+
+    def test_revoke__unknown_token_answers_200(self):
+        # RFC 7009 2.2: an invalid token is no error.
+        status, _headers, _data = self.revoke(token='pmcp_unknown', client_id='whoever')
+
+        # postcondition
+        self.assertEqual(status, 200)
+
+    def test_revoke__another_client_cannot_end_the_connection(self):
+        # setup
+        tokens = self.connect()
+        other = self.register()
+
+        # do it
+        status, _headers, data = self.revoke(token=tokens['refresh_token'], client_id=other)
+
+        # postcondition
+        self.assertEqual(status, 401)
+        self.assertEqual(data['error'], 'invalid_client')
+        self.assertEqual(self.tools_list(tokens), 200)
+
+    def test_revoke__without_token_is_invalid_request(self):
+        # do it
+        status, _headers, data = self.revoke(client_id='whoever')
+
+        # postcondition
+        self.assertEqual(status, 400)
+        self.assertEqual(data['error'], 'invalid_request')
+
+    def test_revoke__get_is_refused(self):
+        # do it
+        status, headers, _data = self.json('GET', '/@oauth-revoke')
+
+        # postcondition
+        self.assertEqual(status, 405)
+        self.assertEqual(headers['Allow'], 'POST')
+
+    def test_revoke__token_in_the_query_string_is_refused(self):
+        # A token in the URL ends up in logs.
+        tokens = self.connect()
+
+        # do it
+        status, _headers, _data = self.revoke(query=f'?token={tokens["refresh_token"]}')
+
+        # postcondition
+        self.assertEqual(status, 400)
+        self.assertEqual(self.tools_list(tokens), 200)
+
+
 class TestMcpWithToken(OAuthFlowBase):
     def test_mcp_with_token__acts_as_the_user(self):
         # setup
@@ -463,7 +575,7 @@ class TestDisabled(OAuthFlowBase):
     enabled = ''
 
     def test_oauth_views_are_not_there_when_disabled(self):
-        for path in ('/@oauth-authorization-server', '/@oauth-protected-resource', '/@oauth-authorize'):
+        for path in ('/@oauth-authorization-server', '/@oauth-protected-resource', '/@oauth-authorize', '/@oauth-revoke'):
             with self.subTest(path=path):
                 status, _headers, _body = self.http('GET', path)
                 self.assertEqual(status, 404)

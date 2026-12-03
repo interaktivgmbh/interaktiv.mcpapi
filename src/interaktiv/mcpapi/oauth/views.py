@@ -179,6 +179,7 @@ class AuthorizationServerMetadata(OAuthView):
             'issuer': self.settings.issuer,
             'authorization_endpoint': f'{api_url}/@oauth-authorize',
             'token_endpoint': f'{api_url}/@oauth-token',
+            'revocation_endpoint': f'{api_url}/@oauth-revoke',
         }
 
         if self.settings.dcr_enabled:
@@ -194,6 +195,7 @@ class AuthorizationServerMetadata(OAuthView):
                 'response_modes_supported': ['query'],
                 'grant_types_supported': ['authorization_code', 'refresh_token'],
                 'token_endpoint_auth_methods_supported': ['none'],
+                'revocation_endpoint_auth_methods_supported': ['none'],
                 'code_challenge_methods_supported': ['S256'],
                 'client_id_metadata_document_supported': True,
                 'authorization_response_iss_parameter_supported': True,
@@ -432,3 +434,35 @@ class Token(OAuthView):
         )
         store.bind_code(form.get('code', ''), store.validate_access(tokens['access_token'])['grant_id'])
         return tokens
+
+
+class Revoke(OAuthView):
+    """RFC 7009: ends the whole connection, whichever of its tokens is sent."""
+
+    def render(self):
+        if self.method() != 'POST':
+            self.request.response.setHeader('Allow', 'POST')
+            return oauth_error(self.request, 405, 'invalid_request', 'POST only')
+
+        if self.request.get('QUERY_STRING'):
+            return oauth_error(self.request, 400, 'invalid_request', 'parameters belong in the request body')
+
+        token = text(self.request.form.get('token'))
+        client_id = text(self.request.form.get('client_id'))
+
+        if not token:
+            return oauth_error(self.request, 400, 'invalid_request', 'token missing')
+
+        store = OAuthStore(self.context)
+        grant = store.grant_for_token(token)
+
+        # An unknown, expired or already revoked token is no error (RFC 7009 2.2).
+        if grant is None:
+            return json_response(self.request, 200, {})
+
+        if client_id and client_id != grant['client_id']:
+            return oauth_error(self.request, 401, 'invalid_client', 'token was issued to another client')
+
+        store.revoke_grant(grant['grant_id'])
+        logger.info(f'OAuth connection of {grant["user_id"]!r} to {grant["client_id"]!r} revoked by the client')
+        return json_response(self.request, 200, {})
