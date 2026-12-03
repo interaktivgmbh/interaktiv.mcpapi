@@ -84,7 +84,7 @@ sequenceDiagram
 | `oauth/config.py` | Settings from the environment, URL comparison |
 | `oauth/clients.py` | Client ID metadata documents, dynamic registration, redirect URI checks |
 | `oauth/store.py` | Codes, tokens and connections in the ZODB |
-| `oauth/views.py` | The five views: metadata, registration, authorize, token; login lockout |
+| `oauth/views.py` | The six views: metadata, registration, authorize, token, revoke; login lockout |
 | `oauth/templates/authorize.pt` | Login and consent page |
 | `oauth/subscribers.py` | Revokes the connections of a deleted user |
 | `mcp/endpoint.py` | Checks the bearer token in `_authenticate`, refuses cookies and foreign origins |
@@ -112,6 +112,10 @@ they answer 404.
 - **Code replay.** A code used a second time revokes the tokens the first use gave.
 - **Users.** Deleting a user revokes their grants. A new user with the same name does not inherit
   them. Changing a password does not revoke anything; use the control panel for that.
+- **Logging out.** `@oauth-revoke` (RFC 7009) ends the whole connection, whether the client sends
+  its access or its refresh token, also an expired access token. The token is the proof; a
+  `client_id`, if sent, must be the one the token was issued to. An unknown token answers 200 like
+  a known one. claude.ai does not call it yet on disconnect (anthropics/claude-ai-mcp#451).
 
 
 ## Why it is built this way
@@ -156,13 +160,13 @@ they answer 404.
 
 ### Automated tests
 
-147 tests, all passing (`zope-testrunner`, Plone 6.2.3):
+159 tests, all passing (`zope-testrunner`, Plone 6.2.3):
 
 | File | Tests | Covers |
 |---|---|---|
-| `test_oauth_flow.py` | 42 | The whole flow over HTTP: discovery, consent page, lockout, token endpoint, refresh, `@mcp` with token, OAuth off |
+| `test_oauth_flow.py` | 51 | The whole flow over HTTP: discovery, consent page, lockout, token endpoint, refresh, revocation, `@mcp` with token, OAuth off |
 | `test_view_mcp_endpoint.py` | 37 | `@mcp`: methods, content type, origin, cookies, protocol versions, token user in history, failing tools |
-| `test_oauth_store.py` | 30 | Codes, tokens, rotation, theft detection, retries, revocation, purging, hashes only |
+| `test_oauth_store.py` | 33 | Codes, tokens, rotation, theft detection, retries, revocation, purging, hashes only |
 | `test_oauth_clients.py` | 21 | Client ID metadata documents (against a local stand-in server), registration, redirect URIs |
 | `test_controlpanel_connections.py` | 5 | Connections list, revoke with CSRF token, deleted users |
 | others | 12 | Setup, tool base, search tool |

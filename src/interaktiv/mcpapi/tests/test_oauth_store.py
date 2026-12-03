@@ -159,6 +159,33 @@ class TestOAuthStore(unittest.TestCase):
         self.assertIsNone(self.store.refresh(tokens['refresh_token'], client_id='client-a'))
         self.assertEqual(self.store.grants(), [])
 
+    def test_grant_for_token__finds_the_connection_by_either_token(self):
+        # setup
+        tokens = self.issue()
+        grant_id = self.store.validate_access(tokens['access_token'])['grant_id']
+
+        # do it, postcondition
+        self.assertEqual(self.store.grant_for_token(tokens['access_token'])['grant_id'], grant_id)
+        self.assertEqual(self.store.grant_for_token(tokens['refresh_token'])['grant_id'], grant_id)
+
+    def test_grant_for_token__finds_it_after_the_access_token_expired(self):
+        # A client logging out may hold only an expired access token.
+        tokens = self.issue()
+        self.clock.time += 2 * 3600
+
+        # do it, postcondition
+        self.assertIsNotNone(self.store.grant_for_token(tokens['access_token']))
+
+    def test_grant_for_token__unknown_or_revoked_is_none(self):
+        # setup
+        tokens = self.issue()
+        self.store.revoke_grant(self.store.validate_access(tokens['access_token'])['grant_id'])
+
+        # do it, postcondition
+        self.assertIsNone(self.store.grant_for_token('pmcp_unknown'))
+        self.assertIsNone(self.store.grant_for_token(tokens['refresh_token']))
+        self.assertIsNone(OAuthStore(self.layer['portal']).grant_for_token(''))
+
     def test_grants__lists_one_entry_per_connection(self):
         # setup
         tokens = self.issue(user_id='editor')

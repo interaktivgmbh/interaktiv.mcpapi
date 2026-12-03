@@ -126,6 +126,7 @@ Views on the site root (reached through `MCPAPI_PUBLIC_URL`):
 | `@oauth-register` | dynamic client registration (RFC 7591), public clients only; only with `MCPAPI_OAUTH_DCR=1` |
 | `@oauth-authorize` | login and consent page, PKCE with S256 required |
 | `@oauth-token` | authorization code and refresh token grants |
+| `@oauth-revoke` | token revocation (RFC 7009); either token of a connection ends the whole connection |
 
 The webserver must serve the authorization server metadata at
 `<issuer>/.well-known/oauth-authorization-server`, e.g. with nginx and a Volto setup:
@@ -162,6 +163,9 @@ How it is secured:
   portal, created on the first write). Only users of the site can connect, not Zope root users
   such as the initial `admin`: their token would be Manager everywhere. The control panel lists
   the connections and revokes them; deleting a user revokes theirs. Changing a password does not.
+- A client can end its connection itself at `@oauth-revoke` with either of its tokens. claude.ai
+  does not call it yet when a connector is disconnected (anthropics/claude-ai-mcp#451); until it
+  does, the connection ends when its refresh token runs out after 30 days, or in the control panel.
 - The token user becomes the authenticated user of the request, so history and undo name them.
 - A tool that fails dooms the transaction, so nothing it wrote is committed.
 - `@mcp` must be reachable anonymously (View on the site root): Zope checks that before the
